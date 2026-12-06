@@ -1,5 +1,6 @@
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { CHAMBER_DEFINITIONS, FLOW_DEFINITIONS } from '../data/workflowStructure';
+import { getChamberModuleAdapter } from '../engine/moduleRegistry';
 import {
   canStartChamber,
   getChamberStatusText,
@@ -7,6 +8,7 @@ import {
 } from '../engine/workflowEngine';
 import {
   ChamberId,
+  ChamberModuleRegistry,
   FlowId,
   InspectionTab,
   PostingIntakeDraft,
@@ -18,6 +20,7 @@ import { StatusText } from './StatusText';
 
 interface FlowAccordionProps {
   state: WorkflowState;
+  moduleRegistry: ChamberModuleRegistry;
   onSelectFlow: (flowId: FlowId) => void;
   onSelectChamber: (chamberId: ChamberId) => void;
   onStart: (chamberId: ChamberId) => void;
@@ -37,6 +40,7 @@ interface FlowAccordionProps {
 
 export function FlowAccordion({
   state,
+  moduleRegistry,
   onSelectFlow,
   onSelectChamber,
   onStart,
@@ -185,6 +189,7 @@ export function FlowAccordion({
             <ChamberWorkspace
               state={state}
               chamberId={selectedChamber}
+              adapter={getChamberModuleAdapter(moduleRegistry, selectedChamber)}
               onStart={onStart}
               onRetry={onRetry}
               onOpenDisapprove={onOpenDisapprove}

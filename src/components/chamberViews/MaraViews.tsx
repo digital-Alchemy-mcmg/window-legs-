@@ -6,6 +6,11 @@ import {
   PostingIntakeDraft,
   VoyantSessionState,
 } from '../../types/mara';
+import {
+  ModuleOutputRenderer,
+  ModuleRuntimeStatusNotices,
+  RunningModuleProgressCard,
+} from './ModuleOutputRenderer';
 
 interface MaraViewsProps {
   chamberId: ChamberId;
@@ -36,6 +41,7 @@ export function MaraViews({
 }: MaraViewsProps) {
   if (chamberId === 'B1') {
     const hasCompleted =
+      runtime.status === 'held' ||
       runtime.status === 'awaiting_approval' ||
       runtime.status === 'approved' ||
       runtime.status === 'rejected' ||
@@ -257,16 +263,22 @@ export function MaraViews({
               </p>
             </div>
 
-            {hasCompleted ? (
-              <div className="mt-6 rounded-md border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-[13px] text-slate-700">
-                No decomposed requirements returned. Connect a MARA decomposition service to populate requirement clauses.
+            {runtime.status === 'running' ? (
+              <div className="mt-4">
+                <RunningModuleProgressCard runtime={runtime} />
+              </div>
+            ) : hasCompleted ? (
+              <div className="mt-4">
+                <ModuleOutputRenderer
+                  runtime={runtime}
+                  emptyTitle="No decomposed requirements returned"
+                  emptyDescription="No MARA decomposition service is connected. Fields remain empty until a connected module returns requirement clauses."
+                />
               </div>
             ) : (
               <div className="mt-6 rounded-md border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-[13px] text-slate-700">
                 {runtime.status === 'hung'
                   ? 'Execution hung before decomposition returned. Use Retry above.'
-                  : runtime.status === 'running'
-                  ? 'Decoupling posting clauses...'
                   : !jobAvailable
                   ? 'Awaiting posting — enter and admit a posting first.'
                   : voyant.status === 'reachable'
@@ -280,6 +292,10 @@ export function MaraViews({
     );
   }
 
+  if (runtime.status === 'running') {
+    return <RunningModuleProgressCard runtime={runtime} />;
+  }
+
   const hasCompleted =
     runtime.status === 'held' ||
     runtime.status === 'awaiting_approval' ||
@@ -289,26 +305,28 @@ export function MaraViews({
 
   if (!hasCompleted) {
     return (
-      <div className="rounded-lg border border-slate-300 bg-white p-6 text-sm text-slate-800 shadow-xs">
-        <p className="text-[15px] font-semibold text-slate-950">
-          {runtime.status === 'hung' ? `${chamberId} runner hung — use Retry above` : `${chamberId} awaiting execution`}
-        </p>
-        <p className="mt-1 text-slate-700">
-          {chamberId === 'B2' && 'Click Start to construct the target requirement tree from the approved B1 clauses.'}
-          {chamberId === 'B3' && 'Click Start to query the Voyant corpus and stage proposed evidence bindings.'}
-          {chamberId === 'B4' && 'Click Start to run independent locator and verbatim quote verification across B3 bindings.'}
-          {chamberId === 'B5' && 'Click Start to synthesize the ranked PRISM arguments from B4 verified bindings.'}
-        </p>
+      <div className="space-y-4">
+        <ModuleRuntimeStatusNotices runtime={runtime} />
+        <div className="rounded-lg border border-slate-300 bg-white p-6 text-sm text-slate-800 shadow-xs">
+          <p className="text-[15px] font-semibold text-slate-950">
+            {runtime.status === 'hung' ? `${chamberId} runner hung — use Retry above` : `${chamberId} awaiting execution`}
+          </p>
+          <p className="mt-1 text-slate-700">
+            {chamberId === 'B2' && 'Click Start to construct the target requirement tree from the approved B1 clauses.'}
+            {chamberId === 'B3' && 'Click Start to query the Voyant corpus and stage proposed evidence bindings.'}
+            {chamberId === 'B4' && 'Click Start to run independent locator and verbatim quote verification across B3 bindings.'}
+            {chamberId === 'B5' && 'Click Start to synthesize the ranked PRISM arguments from B4 verified bindings.'}
+          </p>
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="rounded-lg border border-slate-300 bg-white p-6 shadow-xs">
-      <p className="text-[15px] font-semibold text-slate-950">No {chamberId} output returned</p>
-      <p className="mt-1.5 text-sm text-slate-700">
-        No MARA runner service is connected. Fields remain empty until a connected runner returns data.
-      </p>
-    </div>
+    <ModuleOutputRenderer
+      runtime={runtime}
+      emptyTitle={`No ${chamberId} output returned`}
+      emptyDescription="No MARA runner service is connected. Fields remain empty until a connected runner returns data."
+    />
   );
 }

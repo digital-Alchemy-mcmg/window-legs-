@@ -11,6 +11,7 @@ import {
 } from '../engine/workflowEngine';
 import {
   ChamberId,
+  ChamberModuleAdapter,
   FlowId,
   InspectionTab,
   PostingIntakeDraft,
@@ -26,6 +27,7 @@ import { SecondaryTabViews } from './chamberViews/SecondaryTabViews';
 interface ChamberWorkspaceProps {
   state: WorkflowState;
   chamberId: ChamberId;
+  adapter: ChamberModuleAdapter | null;
   onStart: (chamberId: ChamberId) => void;
   onRetry: (chamberId: ChamberId) => void;
   onOpenDisapprove: (chamberId: ChamberId) => void;
@@ -54,6 +56,7 @@ const INSPECTION_TABS: Array<{ id: InspectionTab; label: string }> = [
 export function ChamberWorkspace({
   state,
   chamberId,
+  adapter,
   onStart,
   onRetry,
   onOpenDisapprove,
@@ -81,6 +84,12 @@ export function ChamberWorkspace({
   const hasRejectionNote = runtime.rejectionReason.trim().length > 0;
   const draftReasonReady = state.disapproveDraft.trim().length > 0;
 
+  const moduleBadgeText = adapter
+    ? adapter.executionMode === 'synthetic_demo'
+      ? `Synthetic demo · ${adapter.moduleName} (${adapter.moduleVersion})`
+      : `Module · ${adapter.moduleName} (${adapter.moduleVersion})`
+    : 'Module · Not connected';
+
   return (
     <div className="bg-slate-100 p-6">
       <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-300 pb-4">
@@ -94,6 +103,12 @@ export function ChamberWorkspace({
               ·
             </span>
             <StatusText status={runtime.status} label={statusLabel} canStart={startEnabled} />
+            <span className="text-slate-400" aria-hidden="true">
+              ·
+            </span>
+            <span className="font-mono text-xs font-medium text-slate-700">
+              {moduleBadgeText}
+            </span>
             {runtime.approvedVersion && runtime.status === 'approved' && (
               <>
                 <span className="text-slate-400" aria-hidden="true">
@@ -246,6 +261,7 @@ export function ChamberWorkspace({
             chamberId={chamberId}
             runtime={runtime}
             tab={state.activeTab}
+            adapter={adapter}
           />
         )}
       </div>

@@ -3,6 +3,11 @@ import { FlowAccordion } from './components/FlowAccordion';
 import { TopBar } from './components/TopBar';
 import { WorkbookStrip } from './components/WorkbookStrip';
 import {
+  DEFAULT_MODULE_REGISTRY,
+  buildChamberInputSubmission,
+  getChamberModuleAdapter,
+} from './engine/moduleRegistry';
+import {
   admitSuppliedPosting,
   applyVoyantProbeResult,
   approveChamber,
@@ -10,9 +15,13 @@ import {
   beginVoyantPing,
   completeChamberRun,
   createInitialState,
+  failChamberCheckIn,
+  failChamberRun,
   getActiveChamberId,
   isValidVoyantUrl,
+  markChamberHung,
   openDisapproveBox,
+  recordChamberExecutionEvent,
   restartLeg,
   retryChamberWithReason,
   selectChamber,
@@ -20,12 +29,16 @@ import {
   setInspectionTab,
   setVoyantUrl,
   submitDisapproveReason,
+  updateChamberProgress,
   updateDisapproveDraft,
   updatePostingDraft,
   updateScoutCriteria,
 } from './engine/workflowEngine';
 import {
+  ChamberExecutionCallbacks,
+  ChamberExecutionHandle,
   ChamberId,
+  ChamberModuleRegistry,
   EntryMode,
   FlowId,
   InspectionTab,
@@ -34,54 +47,167 @@ import {
   WorkflowState,
 } from './types/mara';
 
-export default function App() {
+interface AppProps {
+  moduleRegistry?: ChamberModuleRegistry;
+}
+
+export default function App({ moduleRegistry = DEFAULT_MODULE_REGISTRY }: AppProps) {
   const [state, setState] = useState<WorkflowState>(() => createInitialState('supplied_job'));
   const timerRef = useRef<number | null>(null);
+  const handlesRef = useRef<Partial<Record<ChamberId, ChamberExecutionHandle>>>({});
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
+  const abortAllRuns = () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    for (const id of Object.keys(handlesRef.current) as ChamberId[]) {
+      try {
+        handlesRef.current[id]?.abort?.();
+      } catch {
+        // Ignore cleanup errors from disconnected handles
+      }
+      delete handlesRef.current[id];
+    }
+  };
 
   useEffect(() => {
     return () => {
-      if (timerRef.current !== null) {
-        window.clearTimeout(timerRef.current);
-      }
+      abortAllRuns();
     };
   }, []);
 
-  const scheduleCompletion = (chamberId: ChamberId) => {
+  const scheduleUnconnectedCompletion = (chamberId: ChamberId, runId: string) => {
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
     }
     timerRef.current = window.setTimeout(() => {
-      setState((prev) => completeChamberRun(prev, chamberId));
+      setState((prev) => completeChamberRun(prev, chamberId, { unconnected: true, runId }));
       timerRef.current = null;
-    }, 240);
+    }, 140);
+  };
+
+  const executeChamber = (chamberId: ChamberId, isRetry: boolean) => {
+    const adapter = getChamberModuleAdapter(moduleRegistry, chamberId);
+    const moduleMeta = adapter
+      ? {
+          moduleId: adapter.moduleId,
+          moduleName: adapter.moduleName,
+          moduleVersion: adapter.moduleVersion,
+          executionMode: adapter.executionMode,
+        }
+      : null;
+
+    let initiatedRunId: string | null = null;
+    let builtSubmission: ReturnType<typeof buildChamberInputSubmission> | null = null;
+
+    setState((prev) => {
+      const attemptNumber = prev.chambers[chamberId].runCount + 1;
+      const runId = `${chamberId}-RUN-${String(attemptNumber).padStart(2, '0')}`;
+      const submission = buildChamberInputSubmission(prev, chamberId, {
+        runId,
+        attemptNumber,
+        adapter,
+      });
+
+      const next = isRetry
+        ? retryChamberWithReason(prev, chamberId, { moduleMeta, submission })
+        : beginChamberRun(prev, chamberId, { isRetry: false, moduleMeta, submission });
+
+      if (next.chambers[chamberId].status === 'running') {
+        initiatedRunId = next.chambers[chamberId].activeRunId;
+        builtSubmission = submission;
+      }
+      return next;
+    });
+
+    queueMicrotask(() => {
+      const runId = initiatedRunId;
+      const submission = builtSubmission;
+      if (!runId || !submission) return;
+
+      if (!adapter) {
+        scheduleUnconnectedCompletion(chamberId, runId);
+        return;
+      }
+
+      const callbacks: ChamberExecutionCallbacks = {
+        onEvent: (evt) => {
+          setState((prev) => recordChamberExecutionEvent(prev, chamberId, runId, evt));
+        },
+        onProgress: (progress) => {
+          setState((prev) => updateChamberProgress(prev, chamberId, runId, progress));
+        },
+        onComplete: (result) => {
+          delete handlesRef.current[chamberId];
+          setState((prev) => completeChamberRun(prev, chamberId, { result, runId }));
+        },
+        onFailure: (failure) => {
+          delete handlesRef.current[chamberId];
+          setState((prev) => failChamberRun(prev, chamberId, failure, runId));
+        },
+        onHung: (reason) => {
+          delete handlesRef.current[chamberId];
+          setState((prev) => markChamberHung(prev, chamberId, reason));
+        },
+      };
+
+      try {
+        const maybeHandle = adapter.startRun(submission, callbacks);
+        if (maybeHandle && typeof (maybeHandle as Promise<unknown>).then === 'function') {
+          (maybeHandle as Promise<ChamberExecutionHandle | void>)
+            .then((resolved) => {
+              if (resolved) {
+                handlesRef.current[chamberId] = resolved;
+              }
+            })
+            .catch((err: unknown) => {
+              delete handlesRef.current[chamberId];
+              setState((prev) =>
+                failChamberRun(
+                  prev,
+                  chamberId,
+                  {
+                    message: err instanceof Error ? err.message : 'Module execution failed.',
+                    retryable: true,
+                  },
+                  runId
+                )
+              );
+            });
+        } else if (maybeHandle) {
+          handlesRef.current[chamberId] = maybeHandle as ChamberExecutionHandle;
+        }
+      } catch (err: unknown) {
+        delete handlesRef.current[chamberId];
+        setState((prev) =>
+          failChamberRun(
+            prev,
+            chamberId,
+            {
+              message: err instanceof Error ? err.message : 'Module execution failed.',
+              retryable: true,
+            },
+            runId
+          )
+        );
+      }
+    });
   };
 
   const handleSelectEntryMode = (mode: EntryMode) => {
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
+    abortAllRuns();
     setState(createInitialState(mode));
   };
 
   const handleStart = (chamberId: ChamberId) => {
-    setState((prev) => {
-      const next = beginChamberRun(prev, chamberId, { isRetry: false });
-      if (next.chambers[chamberId].status === 'running') {
-        scheduleCompletion(chamberId);
-      }
-      return next;
-    });
+    executeChamber(chamberId, false);
   };
 
   const handleRetry = (chamberId: ChamberId) => {
-    setState((prev) => {
-      const next = retryChamberWithReason(prev, chamberId);
-      if (next.chambers[chamberId].status === 'running') {
-        scheduleCompletion(chamberId);
-      }
-      return next;
-    });
+    executeChamber(chamberId, true);
   };
 
   const handleOpenDisapprove = (chamberId: ChamberId) => {
@@ -93,19 +219,83 @@ export default function App() {
   };
 
   const handleConfirmDisapprove = (chamberId: ChamberId) => {
+    const snapshot = stateRef.current;
+    const runtime = snapshot.chambers[chamberId];
+    const adapter = getChamberModuleAdapter(moduleRegistry, chamberId);
+    const reason = snapshot.disapproveDraft.trim();
+
     setState((prev) => submitDisapproveReason(prev, chamberId));
+
+    if (adapter?.onOperatorDisposition && reason) {
+      Promise.resolve(
+        adapter.onOperatorDisposition({
+          decision: 'disapproved',
+          chamberId,
+          runId: runtime.activeRunId,
+          attemptNumber: runtime.runCount,
+          decidedAt: new Date().toISOString(),
+          reason,
+          artifactId: runtime.egress?.artifactId ?? null,
+          artifactVersion: runtime.egress?.artifactVersion ?? null,
+        })
+      ).catch(() => {
+        // Local disapproval remains recorded even if external hook rejects
+      });
+    }
   };
 
   const handleRestartLeg = (flowId: FlowId) => {
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
+    abortAllRuns();
     setState((prev) => restartLeg(prev, flowId));
   };
 
   const handleApprove = (chamberId: ChamberId) => {
-    setState((prev) => approveChamber(prev, chamberId));
+    const snapshot = stateRef.current;
+    const runtime = snapshot.chambers[chamberId];
+    const adapter = getChamberModuleAdapter(moduleRegistry, chamberId);
+
+    if (!adapter?.onOperatorDisposition) {
+      setState((prev) => approveChamber(prev, chamberId));
+      return;
+    }
+
+    Promise.resolve(
+      adapter.onOperatorDisposition({
+        decision: 'approved',
+        chamberId,
+        runId: runtime.activeRunId,
+        attemptNumber: runtime.runCount,
+        decidedAt: new Date().toISOString(),
+        artifactId: runtime.egress?.artifactId ?? null,
+        artifactVersion: runtime.egress?.artifactVersion ?? null,
+      })
+    )
+      .then((propagation) => {
+        if (propagation && !propagation.ok) {
+          setState((prev) =>
+            failChamberCheckIn(
+              prev,
+              chamberId,
+              propagation.errorMessage ?? 'Approved artifact propagation failed.'
+            )
+          );
+          return;
+        }
+        setState((prev) =>
+          approveChamber(prev, chamberId, new Date(), {
+            propagation: propagation ?? undefined,
+          })
+        );
+      })
+      .catch((err: unknown) => {
+        setState((prev) =>
+          failChamberCheckIn(
+            prev,
+            chamberId,
+            err instanceof Error ? err.message : 'Check-in failed.'
+          )
+        );
+      });
   };
 
   const handleSelectFlow = (flowId: FlowId) => {
@@ -233,6 +423,7 @@ export default function App() {
       <main className="mx-auto max-w-[1400px] px-6 py-6">
         <FlowAccordion
           state={state}
+          moduleRegistry={moduleRegistry}
           onSelectFlow={handleSelectFlow}
           onSelectChamber={handleSelectChamber}
           onStart={handleStart}

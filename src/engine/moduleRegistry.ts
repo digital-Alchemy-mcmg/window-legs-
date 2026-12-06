@@ -1,0 +1,444 @@
+import { CHAMBER_DEFINITIONS } from '../data/workflowStructure';
+import { a1ModuleAdapter } from '../modules/a1ModuleAdapter';
+import {
+  ChamberDependencyItem,
+  ChamberExecutionMode,
+  ChamberId,
+  ChamberInputField,
+  ChamberInputSubmission,
+  ChamberInputValidationResult,
+  ChamberModuleAdapter,
+  ChamberModuleRegistry,
+  ChamberUpstreamReference,
+  WorkflowState,
+} from '../types/mara';
+
+export const EMPTY_MODULE_REGISTRY: ChamberModuleRegistry = {};
+
+export const DEFAULT_MODULE_REGISTRY: ChamberModuleRegistry = {
+  A1: a1ModuleAdapter,
+};
+
+export function getChamberModuleAdapter(
+  registry: ChamberModuleRegistry | undefined,
+  chamberId: ChamberId
+): ChamberModuleAdapter | null {
+  return registry?.[chamberId] ?? null;
+}
+
+export function resolveExecutionMode(
+  adapter: ChamberModuleAdapter | null
+): ChamberExecutionMode {
+  return adapter ? adapter.executionMode : 'unconnected';
+}
+
+const ORDERED_CHAMBERS: ChamberId[] = [
+  'A1', 'A2', 'A3', 'A4', 'A5',
+  'B1', 'B2', 'B3', 'B4', 'B5',
+  'C1', 'C2', 'C3', 'C4', 'C5',
+];
+
+function getUpstreamChamberId(chamberId: ChamberId): ChamberId | null {
+  const idx = ORDERED_CHAMBERS.indexOf(chamberId);
+  if (idx <= 0) return null;
+  return ORDERED_CHAMBERS[idx - 1];
+}
+
+function parseOptionalInt(raw: string, fallback: number): number | typeof NaN {
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  const parsed = Number(trimmed);
+  return Number.isInteger(parsed) ? parsed : Number.NaN;
+}
+
+export function buildChamberInputSubmission(
+  state: WorkflowState,
+  chamberId: ChamberId,
+  options?: {
+    runId?: string;
+    attemptNumber?: number;
+    adapter?: ChamberModuleAdapter | null;
+  }
+): ChamberInputSubmission {
+  const def = CHAMBER_DEFINITIONS[chamberId];
+  const runtime = state.chambers[chamberId];
+  const adapter = options?.adapter ?? null;
+  const executionMode = resolveExecutionMode(adapter);
+  const runId = options?.runId ?? runtime.activeRunId ?? `${chamberId}-PREFLIGHT`;
+  const attemptNumber = options?.attemptNumber ?? runtime.runCount;
+
+  const upstreamReferences: ChamberUpstreamReference[] = [];
+  const requiredFields: ChamberInputField[] = [];
+  const optionalFields: ChamberInputField[] = [];
+  const validationResults: ChamberInputValidationResult[] = [];
+
+  let source: string | null = null;
+  let version: string | null = null;
+  let payload: unknown = null;
+
+  if (chamberId === 'A1') {
+    const c = state.scoutCriteria;
+    const socPresent = c.socCode.trim().length > 0;
+    const naicsPresent = c.naicsCode.trim().length > 0;
+    const zipPresent = c.zipCode.trim().length > 0;
+    const hasRequired = socPresent && naicsPresent && zipPresent;
+
+    const maxMiles = parseOptionalInt(c.maxMiles, 20);
+    const minRun = parseOptionalInt(c.minRun, 5);
+    const maxRun = parseOptionalInt(c.maxRun, 15);
+    const boundsValid =
+      Number.isInteger(maxMiles) &&
+      Number.isInteger(minRun) &&
+      Number.isInteger(maxRun) &&
+      maxMiles > 0 &&
+      minRun >= 1 &&
+      minRun <= maxRun &&
+      maxRun <= 25;
+
+    source = 'Operator Tab 03 search-scope intake';
+    version = 'Tab03-10field';
+
+    const searchParamsPayload = {
+      soc_code: c.socCode.trim(),
+      soc_alternative: c.socAlternative.trim(),
+      naics_code: c.naicsCode.trim(),
+      naics_alternative: c.naicsAlternative.trim(),
+      zip_code: c.zipCode.trim(),
+      max_miles: Number.isInteger(maxMiles) ? maxMiles : c.maxMiles.trim(),
+      min_run: Number.isInteger(minRun) ? minRun : c.minRun.trim(),
+      max_run: Number.isInteger(maxRun) ? maxRun : c.maxRun.trim(),
+      anti_pattern: c.antiPattern.trim() ? c.antiPattern.trim() : null,
+      collect_all_criteria_for_anti_pattern: c.collectAllCriteriaForAntiPattern,
+    };
+
+    payload = {
+      search_params: searchParamsPayload,
+      disk_id: c.diskId.trim() || 'DISK-RUN1',
+      cartridge_id: c.cartridgeId.trim() || 'CART-RUN1',
+      payload_id: c.payloadId.trim() || 'PAY-RUN1',
+      assigned_agent_id: c.assignedAgentId.trim() ? c.assignedAgentId.trim() : null,
+    };
+
+    requiredFields.push(
+      { key: 'soc_code', label: 'SOC code', required: true, present: socPresent, value: c.socCode.trim() || undefined },
+      { key: 'naics_code', label: 'NAICS code', required: true, present: naicsPresent, value: c.naicsCode.trim() || undefined },
+      { key: 'zip_code', label: 'ZIP code', required: true, present: zipPresent, value: c.zipCode.trim() || undefined }
+    );
+
+    optionalFields.push(
+      { key: 'soc_alternative', label: 'SOC alternative', required: false, present: Boolean(c.socAlternative.trim()), value: c.socAlternative.trim() || undefined },
+      { key: 'naics_alternative', label: 'NAICS alternative', required: false, present: Boolean(c.naicsAlternative.trim()), value: c.naicsAlternative.trim() || undefined },
+      { key: 'max_miles', label: 'Max miles (default 20)', required: false, present: Boolean(c.maxMiles.trim()), value: maxMiles },
+      { key: 'min_run', label: 'Min run (default 5)', required: false, present: Boolean(c.minRun.trim()), value: minRun },
+      { key: 'max_run', label: 'Max run (default 15, cap 25)', required: false, present: Boolean(c.maxRun.trim()), value: maxRun },
+      { key: 'anti_pattern', label: 'Anti-pattern', required: false, present: Boolean(c.antiPattern.trim()), value: c.antiPattern.trim() || null },
+      { key: 'collect_all_criteria_for_anti_pattern', label: 'Collect all criteria for anti-pattern', required: false, present: true, value: c.collectAllCriteriaForAntiPattern },
+      { key: 'disk_id', label: 'Disk ID', required: false, present: Boolean(c.diskId.trim()), value: c.diskId.trim() || 'DISK-RUN1' },
+      { key: 'cartridge_id', label: 'Cartridge ID', required: false, present: Boolean(c.cartridgeId.trim()), value: c.cartridgeId.trim() || 'CART-RUN1' },
+      { key: 'payload_id', label: 'Payload ID', required: false, present: Boolean(c.payloadId.trim()), value: c.payloadId.trim() || 'PAY-RUN1' },
+      { key: 'assigned_agent_id', label: 'Assigned agent ID', required: false, present: Boolean(c.assignedAgentId.trim()), value: c.assignedAgentId.trim() || null }
+    );
+
+    validationResults.push(
+      {
+        field: 'requiredCodes',
+        valid: hasRequired,
+        message: hasRequired
+          ? 'Required soc_code, naics_code, and zip_code are present.'
+          : 'Enter soc_code, naics_code, and zip_code before starting A1.',
+      },
+      {
+        field: 'bounds',
+        valid: boundsValid,
+        message: boundsValid
+          ? 'Radius and run limits satisfy max_miles > 0 and 1 <= min_run <= max_run <= 25.'
+          : 'Bounds violation detected (a1_scout_compile.py enforces max_miles > 0 and 1 <= min_run <= max_run <= 25).',
+      },
+      {
+        field: 'isolation',
+        valid: true,
+        message: 'Tab 02 instructions, title fields (INV-A01), and candidate keys (INV-A02) are excluded from Tab 03 input.',
+      }
+    );
+  } else if (chamberId === 'B1') {
+    const a5 = state.chambers.A5;
+    const hasAdmitted = state.entryMode === 'supplied_job' && state.admittedPosting !== null;
+    const hasA5 = a5.status === 'approved';
+    const voyantReady = state.voyant.status === 'reachable';
+
+    if (hasAdmitted && state.admittedPosting) {
+      source = `Admitted posting ${state.admittedPosting.jobId}`;
+      version = state.admittedPosting.jobId;
+      payload = {
+        posting: state.admittedPosting,
+        voyant: {
+          url: state.voyant.url || null,
+          status: state.voyant.status,
+          corpusLabel: state.voyant.corpusLabel,
+          documentCount: state.voyant.documentCount,
+        },
+      };
+      upstreamReferences.push({
+        chamberId: 'operator',
+        label: `${state.admittedPosting.title} (${state.admittedPosting.organization})`,
+        artifactId: state.admittedPosting.jobId,
+        version: state.admittedPosting.jobId,
+        available: true,
+      });
+    } else if (hasA5) {
+      source = a5.egress?.artifactId ? `A5 approved artifact ${a5.egress.artifactId}` : 'A5 Disposition';
+      version = a5.approvedVersion;
+      payload = {
+        upstreamPayload: a5.egress?.payload ?? null,
+        voyant: {
+          url: state.voyant.url || null,
+          status: state.voyant.status,
+          corpusLabel: state.voyant.corpusLabel,
+          documentCount: state.voyant.documentCount,
+        },
+      };
+      upstreamReferences.push({
+        chamberId: 'A5',
+        label: 'A5 Disposition',
+        artifactId: a5.egress?.artifactId ?? null,
+        version: a5.approvedVersion,
+        available: true,
+      });
+    } else {
+      source = null;
+      version = null;
+      payload = null;
+      upstreamReferences.push({
+        chamberId: state.entryMode === 'supplied_job' ? 'operator' : 'A5',
+        label: state.entryMode === 'supplied_job' ? 'Supplied posting admission' : 'A5 Disposition',
+        artifactId: null,
+        version: null,
+        available: false,
+      });
+    }
+
+    const postingReady = hasAdmitted || hasA5;
+    requiredFields.push(
+      {
+        key: 'posting',
+        label: 'Admitted job posting',
+        required: true,
+        present: postingReady,
+        value: state.admittedPosting?.jobId ?? a5.approvedVersion ?? undefined,
+      },
+      {
+        key: 'voyantCorpus',
+        label: 'Reachable Voyant corpus URL',
+        required: true,
+        present: voyantReady,
+        value: state.voyant.url || undefined,
+      }
+    );
+
+    validationResults.push(
+      {
+        field: 'posting',
+        valid: postingReady,
+        message: postingReady
+          ? `Posting target available (${version ?? 'approved'}).`
+          : 'Awaiting admitted posting or approved A5 disposition.',
+      },
+      {
+        field: 'voyantCorpus',
+        valid: voyantReady,
+        message: voyantReady
+          ? `Voyant corpus reachable (${state.voyant.url}).`
+          : 'Voyant corpus URL has not passed reachability check.',
+      }
+    );
+  } else {
+    const upstreamId = getUpstreamChamberId(chamberId);
+    const upstream = upstreamId ? state.chambers[upstreamId] : null;
+    const upstreamApproved = upstream?.status === 'approved';
+    const upstreamPayload = upstream?.egress?.payload ?? null;
+
+    if (upstreamId && upstream) {
+      upstreamReferences.push({
+        chamberId: upstreamId,
+        label: `${upstreamId} ${CHAMBER_DEFINITIONS[upstreamId].name}`,
+        artifactId: upstream.egress?.artifactId ?? null,
+        version: upstream.approvedVersion,
+        available: upstreamApproved,
+      });
+    }
+
+    source = upstreamApproved && upstreamId
+      ? state.workbook.connectionStatus === 'connected'
+        ? `Shared library (${upstreamId} ${upstream?.approvedVersion ?? ''})`.trim()
+        : `Approved gate ${upstreamId}`
+      : null;
+    version = upstream?.approvedVersion ?? null;
+    payload = upstreamApproved ? upstreamPayload : null;
+
+    requiredFields.push({
+      key: upstreamId ?? 'upstream',
+      label: def.inputLabel,
+      required: true,
+      present: Boolean(upstreamApproved),
+      value: upstream?.egress?.artifactId ?? upstream?.approvedVersion ?? undefined,
+    });
+
+    validationResults.push({
+      field: upstreamId ?? 'upstream',
+      valid: Boolean(upstreamApproved),
+      message: upstreamApproved
+        ? `Upstream gate ${upstreamId} approved (${upstream?.approvedVersion ?? 'approved'}).`
+        : `Waiting for upstream gate ${upstreamId ?? 'prior chamber'} approval.`,
+    });
+
+    if (chamberId === 'A2' && upstreamApproved && upstreamPayload && typeof upstreamPayload === 'object') {
+      const diskRecord = upstreamPayload as Record<string, unknown>;
+      const hasRunId = 'run_id' in diskRecord;
+      if (!hasRunId) {
+        validationResults.push({
+          field: 'a2_handoff.run_id',
+          valid: false,
+          message:
+            'Unresolved contract discrepancy: Certified A1 Disk omits run_id, whereas deployed workbench A2 ingress expects run_id on the disk (INTEGRATION_MANIFEST.json).',
+        });
+      }
+    }
+  }
+
+  const baseSubmission: ChamberInputSubmission = {
+    chamberId,
+    flowId: def.flow,
+    runId,
+    attemptNumber,
+    executionMode,
+    source,
+    version,
+    payload,
+    requiredFields,
+    optionalFields,
+    upstreamReferences,
+    validationResults,
+    rejectionNote: runtime.rejectionReason.trim() || null,
+  };
+
+  if (adapter?.validateInput) {
+    const adapterValidations = adapter.validateInput(baseSubmission);
+    return {
+      ...baseSubmission,
+      validationResults: [...baseSubmission.validationResults, ...adapterValidations],
+    };
+  }
+
+  return baseSubmission;
+}
+
+export function buildChamberDependencies(
+  state: WorkflowState,
+  chamberId: ChamberId,
+  adapter: ChamberModuleAdapter | null
+): ChamberDependencyItem[] {
+  const items: ChamberDependencyItem[] = [];
+
+  if (chamberId === 'A1') {
+    const hasRequired =
+      state.scoutCriteria.socCode.trim().length > 0 &&
+      state.scoutCriteria.naicsCode.trim().length > 0 &&
+      state.scoutCriteria.zipCode.trim().length > 0;
+
+    items.push({
+      id: 'upstream-entry',
+      kind: 'upstream_artifact',
+      name: 'Operator Tab 03 search-scope parameters',
+      status: hasRequired ? 'available' : 'missing',
+      detail: hasRequired
+        ? `soc_code=${state.scoutCriteria.socCode.trim()}, naics_code=${state.scoutCriteria.naicsCode.trim()}, zip_code=${state.scoutCriteria.zipCode.trim()}`
+        : 'Requires soc_code, naics_code, and zip_code.',
+    });
+  } else if (chamberId === 'B1') {
+    const hasAdmitted = state.entryMode === 'supplied_job' && state.admittedPosting !== null;
+    const hasA5 = state.chambers.A5.status === 'approved';
+    items.push({
+      id: 'upstream-posting',
+      kind: 'upstream_artifact',
+      name: 'A5 Disposition or admitted supplied posting',
+      status: hasAdmitted || hasA5 ? 'available' : 'missing',
+      detail: hasAdmitted
+        ? `Admitted ${state.admittedPosting!.jobId}`
+        : hasA5
+        ? `A5 approved (${state.chambers.A5.approvedVersion ?? 'approved'})`
+        : 'No admitted posting or approved A5 target yet.',
+    });
+  } else {
+    const upstreamId = getUpstreamChamberId(chamberId);
+    if (upstreamId) {
+      const upstream = state.chambers[upstreamId];
+      items.push({
+        id: `upstream-${upstreamId}`,
+        kind: 'upstream_artifact',
+        name: `${upstreamId} ${CHAMBER_DEFINITIONS[upstreamId].name}`,
+        status: upstream.status === 'approved' ? 'available' : 'missing',
+        detail:
+          upstream.status === 'approved'
+            ? `Approved (${upstream.approvedVersion ?? 'approved'})`
+            : `Upstream gate currently ${upstream.status}.`,
+      });
+    }
+  }
+
+  items.push({
+    id: `module-${chamberId}`,
+    kind: 'module',
+    name: adapter ? `${adapter.moduleName} (${adapter.moduleId})` : `${chamberId} computational module`,
+    status: adapter ? 'available' : 'disconnected',
+    detail: adapter
+      ? `Version ${adapter.moduleVersion} (${adapter.executionMode === 'live_module' ? 'Live module' : 'Synthetic demonstration'})`
+      : 'No computational module is connected for this chamber.',
+  });
+
+  items.push({
+    id: 'service-workbook',
+    kind: 'external_service',
+    name: 'Cloud Workbook & Shared Library',
+    status: state.workbook.connectionStatus === 'connected' ? 'available' : 'disconnected',
+    detail:
+      state.workbook.connectionStatus === 'connected'
+        ? 'Connected'
+        : 'Not connected — operating with local session state only.',
+  });
+
+  if (chamberId === 'B1') {
+    items.push({
+      id: 'service-voyant',
+      kind: 'external_service',
+      name: 'Voyant corpus service',
+      status:
+        state.voyant.status === 'reachable'
+          ? 'available'
+          : state.voyant.status === 'unreachable'
+          ? 'disconnected'
+          : 'unverified',
+      detail:
+        state.voyant.status === 'reachable'
+          ? `Reachable at ${state.voyant.url}${state.voyant.documentCount !== null ? ` (${state.voyant.documentCount} documents)` : ''}`
+          : state.voyant.status === 'unreachable'
+          ? 'Unreachable — service disconnected or invalid URL.'
+          : 'Not checked yet.',
+    });
+  }
+
+  if (adapter?.requiredDependencies) {
+    for (const dep of adapter.requiredDependencies) {
+      items.push({
+        id: dep.id,
+        kind: dep.kind,
+        name: dep.name,
+        status: 'unverified',
+        detail: dep.requiredVersion
+          ? `Required version ${dep.requiredVersion} (declared by module)`
+          : 'Declared by connected module.',
+      });
+    }
+  }
+
+  return items;
+}

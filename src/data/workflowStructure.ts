@@ -23,9 +23,10 @@ export const CHAMBER_DEFINITIONS: Record<ChamberId, ChamberDefinition> = {
     id: 'A1',
     flow: 'A',
     name: 'Search setup',
-    shortQuestion: 'Are the discovery bounds, source boards, and exclusion filters accurate before dispatching Scout?',
-    inputLabel: 'Operator search criteria',
-    outputLabel: 'Scout search manifest',
+    shortQuestion:
+      'Are the Tab 03 parameters (SOC, NAICS, ZIP bounds, run limits), candidate-blind isolation, and Certified A1 Disk digest verified before authorizing A2 handoff?',
+    inputLabel: 'Tab 03 search JSON & Disk identifiers',
+    outputLabel: 'Certified A1 Disk (CERTIFIED_A1_STANDALONE_v1)',
   },
   A2: {
     id: 'A2',

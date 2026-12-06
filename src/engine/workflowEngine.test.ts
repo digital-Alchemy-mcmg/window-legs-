@@ -16,15 +16,18 @@ import {
   getFlowSummary,
   markChamberHung,
   openDisapproveBox,
+  recordChamberExecutionEvent,
   restartLeg,
   retryChamberWithReason,
   setVoyantUrl,
   submitDisapproveReason,
+  updateChamberProgress,
   updateDisapproveDraft,
   updatePostingDraft,
   updateScoutCriteria,
 } from './workflowEngine.ts';
-import { DEMO_VOYANT_URL, SCOUT_SYNTHETIC_DATA, SYNTHETIC_POSTING } from '../data/syntheticWorkflow.ts';
+import { buildChamberInputSubmission } from './moduleRegistry.ts';
+import { DEMO_VOYANT_URL, SYNTHETIC_POSTING } from '../data/syntheticWorkflow.ts';
 
 function runAndComplete(
   state: ReturnType<typeof createInitialState>,
@@ -190,18 +193,21 @@ test('Start with Scout opens blank criteria, requires criteria to enable A1 Star
   let state = createInitialState('scout');
   assert.equal(state.expandedFlow, 'A');
   assert.equal(state.selectedChamberByFlow.A, 'A1');
-  assert.equal(state.scoutCriteria.targetTitles, '');
-  assert.equal(state.scoutCriteria.locations, '');
-  assert.equal(state.scoutCriteria.sourceBoards, '');
-  assert.equal(state.scoutCriteria.exclusions, '');
-  assert.equal(state.scoutCriteria.maxAgeDays, '');
+  assert.equal(state.scoutCriteria.socCode, '');
+  assert.equal(state.scoutCriteria.naicsCode, '');
+  assert.equal(state.scoutCriteria.zipCode, '');
+  assert.equal(state.scoutCriteria.socAlternative, '');
+  assert.equal(state.scoutCriteria.naicsAlternative, '');
+  assert.equal(state.scoutCriteria.maxMiles, '20');
+  assert.equal(state.scoutCriteria.minRun, '5');
+  assert.equal(state.scoutCriteria.maxRun, '15');
   assert.equal(getChamberStatusText(state, 'A1'), 'Awaiting search criteria');
   assert.equal(canStartChamber(state, 'A1'), false);
 
   state = updateScoutCriteria(state, {
-    targetTitles: SCOUT_SYNTHETIC_DATA.A1.targetTitles.join(', '),
-    locations: SCOUT_SYNTHETIC_DATA.A1.locations.join(', '),
-    sourceBoards: SCOUT_SYNTHETIC_DATA.A1.sourceBoards.join(', '),
+    socCode: '43-9021',
+    naicsCode: '518210',
+    zipCode: '48393',
   });
   assert.equal(getChamberStatusText(state, 'A1'), 'Ready to start');
   assert.equal(canStartChamber(state, 'A1'), true);
@@ -227,4 +233,174 @@ test('Start with Scout opens blank criteria, requires criteria to enable A1 Star
   assert.equal(state.selectedChamberByFlow.B, 'B1');
   assert.equal(state.chambers.B1.status, 'ready');
   assert.equal(state.chambers.B2.status, 'waiting');
+});
+
+test('universal module lifecycle tracks events, module-supplied progress, verification blockers, retry attempt history, and shared check-in', () => {
+  let state = admitTestPosting(createInitialState('supplied_job'));
+  state = setVoyantUrl(state, DEMO_VOYANT_URL);
+  state = applyVoyantProbeResult(state, {
+    reachable: true,
+    corpusLabel: 'test-corpus',
+    documentCount: 18,
+  });
+
+  // 1. Unconnected execution never claims module execution or stages fabricated payload
+  const unconnectedRun = beginChamberRun(state, 'B1', { isRetry: false });
+  assert.equal(unconnectedRun.chambers.B1.executionMode, 'unconnected');
+  assert.equal(unconnectedRun.chambers.B1.processing.progress, null);
+  const unconnectedDone = completeChamberRun(unconnectedRun, 'B1', { unconnected: true });
+  assert.equal(unconnectedDone.chambers.B1.moduleExecuted, false);
+  assert.equal(unconnectedDone.chambers.B1.hasLocalPayload, false);
+  assert.equal(unconnectedDone.chambers.B1.egress, null);
+  assert.equal(unconnectedDone.chambers.B1.verification, null);
+
+  // 2. Connected live_module run streams events, progress, and returns verification blocker
+  const liveModuleMeta = {
+    moduleId: 'mara-b1-decoupler',
+    moduleName: 'MARA B1 Decoupler',
+    moduleVersion: '2.1.0',
+    executionMode: 'live_module' as const,
+  };
+  let liveState = beginChamberRun(state, 'B1', { isRetry: false, moduleMeta: liveModuleMeta });
+  const run1Id = liveState.chambers.B1.activeRunId!;
+  assert.equal(liveState.chambers.B1.executionMode, 'live_module');
+  assert.equal(liveState.chambers.B1.attemptHistory.length, 1);
+  assert.equal(liveState.chambers.B1.processing.progress, null);
+
+  liveState = recordChamberExecutionEvent(liveState, 'B1', run1Id, {
+    level: 'info',
+    stage: 'segmenting',
+    message: 'Parsing clauses from admitted posting',
+  });
+  liveState = updateChamberProgress(liveState, 'B1', run1Id, {
+    stage: 'segmenting',
+    percent: 50,
+    completedUnits: 2,
+    totalUnits: 4,
+    message: 'Processed 2 of 4 sections',
+  });
+  assert.equal(liveState.chambers.B1.processing.currentStage, 'segmenting');
+  assert.equal(liveState.chambers.B1.processing.progress?.percent, 50);
+
+  // Execution returns output, but verification has a blocker -> execution success != verification success
+  liveState = completeChamberRun(liveState, 'B1', {
+    runId: run1Id,
+    result: {
+      artifactId: 'ART-B1-01',
+      artifactVersion: 'v1.0-draft',
+      schemaOrFormat: 'mara.b1.clauses',
+      payload: { clauses: ['C-01'] },
+      humanPreview: { kind: 'text', text: 'Clause C-01' },
+      verification: {
+        disposition: 'held',
+        independentVerificationStatus: 'failed',
+        receipt: 'VER-01',
+        blockers: ['Missing clause coverage on paragraph 2'],
+        checks: [
+          {
+            id: 'chk-1',
+            label: 'Clause coverage',
+            expected: '2 paragraphs covered',
+            observed: '1 paragraph covered',
+            evidence: 'seg-2 omitted',
+            status: 'fail',
+          },
+        ],
+      },
+    },
+  });
+
+  assert.equal(liveState.chambers.B1.moduleExecuted, true);
+  assert.equal(liveState.chambers.B1.status, 'held');
+  assert.equal(liveState.chambers.B1.egress?.stagingStatus, 'staged_local');
+  assert.equal(canApproveChamber(liveState, 'B1'), false);
+
+  // Disapprove + Retry preserves attempt #1 history and creates attempt #2
+  liveState = openDisapproveBox(liveState, 'B1');
+  liveState = updateDisapproveDraft(liveState, 'Include paragraph 2');
+  liveState = submitDisapproveReason(liveState, 'B1');
+  assert.equal(liveState.chambers.B1.attemptHistory[0].operatorDisposition, 'disapproved');
+
+  liveState = retryChamberWithReason(liveState, 'B1', { moduleMeta: liveModuleMeta });
+  const run2Id = liveState.chambers.B1.activeRunId!;
+  assert.notEqual(run2Id, run1Id);
+  assert.equal(liveState.chambers.B1.attemptHistory.length, 2);
+  assert.equal(liveState.chambers.B1.attemptHistory[0].operatorDisposition, 'disapproved');
+  assert.equal(liveState.chambers.B1.attemptHistory[1].isRetry, true);
+
+  liveState = completeChamberRun(liveState, 'B1', {
+    runId: run2Id,
+    result: {
+      artifactId: 'ART-B1-02',
+      artifactVersion: 'v2.0',
+      schemaOrFormat: 'mara.b1.clauses',
+      payload: { clauses: ['C-01', 'C-02'] },
+      verification: {
+        disposition: 'verified',
+        independentVerificationStatus: 'verified',
+        receipt: 'VER-02',
+        blockers: [],
+        checks: [],
+      },
+    },
+  });
+  assert.equal(canApproveChamber(liveState, 'B1'), true);
+  assert.equal(liveState.chambers.B1.egress?.stagingStatus, 'staged_local');
+
+  // Approve promotes staged output to shared library and propagates downstream
+  liveState = approveChamber(liveState, 'B1');
+  assert.equal(liveState.chambers.B1.status, 'approved');
+  assert.equal(liveState.chambers.B1.egress?.stagingStatus, 'checked_in_shared');
+  assert.equal(liveState.chambers.B1.checkInStatus, 'checked_in');
+  assert.equal(liveState.chambers.B1.attemptHistory[1].operatorDisposition, 'approved');
+  assert.equal(liveState.chambers.B2.status, 'ready');
+});
+
+test('A1 Tab 03 submission validates bounds and A2 flags missing run_id contract discrepancy on Certified A1 Disk', () => {
+  let state = createInitialState('scout');
+  const emptySub = buildChamberInputSubmission(state, 'A1');
+  assert.equal(emptySub.validationResults.find((v) => v.field === 'requiredCodes')?.valid, false);
+
+  state = updateScoutCriteria(state, {
+    socCode: '43-9021',
+    naicsCode: '518210',
+    zipCode: '48393',
+    maxRun: '26',
+  });
+  const badBoundsSub = buildChamberInputSubmission(state, 'A1');
+  assert.equal(badBoundsSub.validationResults.find((v) => v.field === 'bounds')?.valid, false);
+
+  state = updateScoutCriteria(state, { maxRun: '15' });
+  const okSub = buildChamberInputSubmission(state, 'A1');
+  assert.equal(okSub.validationResults.every((v) => v.valid), true);
+
+  state = beginChamberRun(state, 'A1', {
+    moduleMeta: {
+      moduleId: 'a1.a1_scout_compile',
+      moduleName: 'MARA A1 Search-Scope Compiler (Python)',
+      moduleVersion: 'CERTIFIED_A1_STANDALONE_v1',
+      executionMode: 'live_module',
+    },
+    submission: okSub,
+  });
+  state = completeChamberRun(state, 'A1', {
+    runId: state.chambers.A1.activeRunId!,
+    result: {
+      artifactId: 'DISK-RUN1',
+      artifactVersion: 'CERTIFIED_A1_STANDALONE_v1',
+      schemaOrFormat: 'CERTIFIED_A1_STANDALONE_v1',
+      payload: {
+        disk_id: 'DISK-RUN1',
+        certification: 'CERTIFIED_A1_STANDALONE_v1',
+        candidate_blind: true,
+        disk_sha256: 'abc123',
+      },
+    },
+  });
+  state = approveChamber(state, 'A1');
+
+  const a2Sub = buildChamberInputSubmission(state, 'A2');
+  const runIdDiscrepancy = a2Sub.validationResults.find((v) => v.field === 'a2_handoff.run_id');
+  assert.ok(runIdDiscrepancy);
+  assert.equal(runIdDiscrepancy.valid, false);
 });

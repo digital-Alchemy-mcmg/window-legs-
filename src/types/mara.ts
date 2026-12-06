@@ -1,3 +1,14 @@
+import type {
+  ChamberAttemptRecord,
+  ChamberEgressSnapshot,
+  ChamberExecutionMode,
+  ChamberIngressSnapshot,
+  ChamberProcessingSnapshot,
+  ChamberVerificationReport,
+} from './moduleBoundary';
+
+export * from './moduleBoundary';
+
 export type FlowId = 'A' | 'B' | 'C';
 
 export type ChamberId =
@@ -101,23 +112,42 @@ export interface AdmittedPosting {
 }
 
 export interface ScoutSearchCriteria {
-  targetTitles: string;
-  locations: string;
-  sourceBoards: string;
-  exclusions: string;
-  maxAgeDays: string;
+  socCode: string;
+  socAlternative: string;
+  naicsCode: string;
+  naicsAlternative: string;
+  zipCode: string;
+  maxMiles: string;
+  minRun: string;
+  maxRun: string;
+  antiPattern: string;
+  collectAllCriteriaForAntiPattern: boolean;
+  diskId: string;
+  cartridgeId: string;
+  payloadId: string;
+  assignedAgentId: string;
 }
 
 export interface ChamberRuntime {
   id: ChamberId;
   status: ChamberStatus;
+  executionMode: ChamberExecutionMode;
+  activeRunId: string | null;
+  moduleExecuted: boolean;
   runCount: number;
   usedCorrectedInput: boolean;
   hasLocalPayload: boolean;
   rejectionReason: string;
   rejectionHistory: Array<{ attempt: number; reason: string; timestamp: string }>;
   approvedVersion: string | null;
+  approvalDisposition: 'pending' | 'approved' | 'disapproved' | 'bypassed';
+  checkInStatus: 'not_checked_in' | 'checked_in' | 'checkin_failed' | 'bypassed';
   lastError: string | null;
+  ingress: ChamberIngressSnapshot | null;
+  processing: ChamberProcessingSnapshot;
+  egress: ChamberEgressSnapshot | null;
+  verification: ChamberVerificationReport | null;
+  attemptHistory: ChamberAttemptRecord[];
 }
 
 export interface VoyantSessionState {

@@ -1,9 +1,21 @@
 import { CHAMBER_DEFINITIONS, FLOW_DEFINITIONS } from '../data/workflowStructure';
+import { buildChamberInputSubmission } from './moduleRegistry';
 import {
   AdmittedPosting,
+  ChamberAttemptRecord,
+  ChamberEgressSnapshot,
+  ChamberExecutionEvent,
+  ChamberExecutionFailure,
+  ChamberExecutionMode,
   ChamberId,
+  ChamberInputSubmission,
+  ChamberModuleResult,
+  ChamberProcessingSnapshot,
+  ChamberProgressInfo,
+  ChamberPropagationResult,
   ChamberRuntime,
   ChamberStatus,
+  ChamberVerificationReport,
   EntryMode,
   FlowId,
   InspectionTab,
@@ -25,17 +37,46 @@ function formatUtcTimestamp(date: Date = new Date()): string {
   return `${hh}:${mm} UTC`;
 }
 
+function makeEmptyProcessingSnapshot(): ChamberProcessingSnapshot {
+  return {
+    moduleId: null,
+    moduleName: null,
+    moduleVersion: null,
+    runId: null,
+    attemptNumber: 0,
+    currentStage: null,
+    startedAtIso: null,
+    startedAtLabel: null,
+    completedAtIso: null,
+    completedAtLabel: null,
+    elapsedMs: null,
+    events: [],
+    progress: null,
+    warnings: [],
+  };
+}
+
 function makeChamberRuntime(id: ChamberId, status: ChamberStatus): ChamberRuntime {
   return {
     id,
     status,
+    executionMode: 'unconnected',
+    activeRunId: null,
+    moduleExecuted: false,
     runCount: 0,
     usedCorrectedInput: false,
     hasLocalPayload: false,
     rejectionReason: '',
     rejectionHistory: [],
     approvedVersion: status === 'bypassed' ? 'Operator-supplied' : null,
+    approvalDisposition: status === 'bypassed' ? 'bypassed' : 'pending',
+    checkInStatus: status === 'bypassed' ? 'bypassed' : 'not_checked_in',
     lastError: null,
+    ingress: null,
+    processing: makeEmptyProcessingSnapshot(),
+    egress: null,
+    verification: null,
+    attemptHistory: [],
   };
 }
 
@@ -72,11 +113,20 @@ export function createInitialState(entryMode: EntryMode = 'supplied_job'): Workf
     },
     admittedPosting: null,
     scoutCriteria: {
-      targetTitles: '',
-      locations: '',
-      sourceBoards: '',
-      exclusions: '',
-      maxAgeDays: '',
+      socCode: '',
+      socAlternative: '',
+      naicsCode: '',
+      naicsAlternative: '',
+      zipCode: '',
+      maxMiles: '20',
+      minRun: '5',
+      maxRun: '15',
+      antiPattern: '',
+      collectAllCriteriaForAntiPattern: false,
+      diskId: 'DISK-RUN1',
+      cartridgeId: 'CART-RUN1',
+      payloadId: 'PAY-RUN1',
+      assignedAgentId: '',
     },
     voyant: {
       url: '',
@@ -114,11 +164,9 @@ export function isJobAvailableForB1(state: WorkflowState): boolean {
 export function hasScoutCriteria(state: WorkflowState): boolean {
   const c = state.scoutCriteria;
   return (
-    c.targetTitles.trim().length > 0 ||
-    c.locations.trim().length > 0 ||
-    c.sourceBoards.trim().length > 0 ||
-    c.exclusions.trim().length > 0 ||
-    c.maxAgeDays.trim().length > 0
+    c.socCode.trim().length > 0 &&
+    c.naicsCode.trim().length > 0 &&
+    c.zipCode.trim().length > 0
   );
 }
 
@@ -160,7 +208,18 @@ export function canRetryChamber(state: WorkflowState, chamberId: ChamberId): boo
 
 export function canApproveChamber(state: WorkflowState, chamberId: ChamberId): boolean {
   const ch = state.chambers[chamberId];
-  return ch.status === 'awaiting_approval' || ch.status === 'checkin_failed';
+  if (ch.status !== 'awaiting_approval' && ch.status !== 'checkin_failed') {
+    return false;
+  }
+  if (
+    ch.verification &&
+    (ch.verification.disposition === 'failed' ||
+      ch.verification.disposition === 'held' ||
+      ch.verification.blockers.length > 0)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export function canDisapproveChamber(state: WorkflowState, chamberId: ChamberId): boolean {
@@ -472,10 +531,21 @@ export function setInspectionTab(state: WorkflowState, tab: InspectionTab): Work
   return { ...state, activeTab: tab };
 }
 
+export interface BeginChamberRunOptions {
+  isRetry?: boolean;
+  moduleMeta?: {
+    moduleId: string;
+    moduleName: string;
+    moduleVersion: string;
+    executionMode: Exclude<ChamberExecutionMode, 'unconnected'>;
+  } | null;
+  submission?: ChamberInputSubmission | null;
+}
+
 export function beginChamberRun(
   state: WorkflowState,
   chamberId: ChamberId,
-  options?: { isRetry?: boolean },
+  options?: BeginChamberRunOptions,
   now: Date = new Date()
 ): WorkflowState {
   const isRetry = Boolean(options?.isRetry);
@@ -488,12 +558,63 @@ export function beginChamberRun(
   }
 
   const timestamp = formatUtcTimestamp(now);
+  const startedAtIso = now.toISOString();
+  const attemptNumber = current.runCount + 1;
+  const runId = `${chamberId}-RUN-${String(attemptNumber).padStart(2, '0')}`;
+  const executionMode: ChamberExecutionMode = options?.moduleMeta?.executionMode ?? 'unconnected';
+
   const nextUsedCorrected =
     chamberId === 'B4' && isRetry && current.status === 'rejected'
       ? true
       : current.usedCorrectedInput;
 
   const def = CHAMBER_DEFINITIONS[chamberId];
+  const submission =
+    options?.submission ??
+    buildChamberInputSubmission(state, chamberId, {
+      runId,
+      attemptNumber,
+    });
+
+  const priorHistory: ChamberAttemptRecord[] = current.attemptHistory.map((item) =>
+    item.operatorDisposition === 'pending'
+      ? { ...item, operatorDisposition: 'superseded' }
+      : item
+  );
+
+  const newAttempt: ChamberAttemptRecord = {
+    runId,
+    attemptNumber,
+    executionMode,
+    moduleId: options?.moduleMeta?.moduleId ?? null,
+    moduleVersion: options?.moduleMeta?.moduleVersion ?? null,
+    status: 'running',
+    startedAtIso,
+    startedAtLabel: timestamp,
+    completedAtIso: null,
+    completedAtLabel: null,
+    elapsedMs: null,
+    hasReturnedPayload: false,
+    artifactId: null,
+    artifactVersion: null,
+    verificationDisposition: null,
+    operatorDisposition: 'pending',
+    rejectionReason: null,
+    error: null,
+    isRetry,
+  };
+
+  const runnerLabel = options?.moduleMeta
+    ? `${options.moduleMeta.moduleId}@${options.moduleMeta.moduleVersion}`
+    : 'unconnected';
+
+  const agentReceipt = options?.moduleMeta
+    ? isRetry
+      ? `Retry dispatched (${runId})`
+      : `Runner dispatched (${runId})`
+    : isRetry
+    ? `Retry initiated — no module connected (${runId})`
+    : `Start initiated — no module connected (${runId})`;
 
   return {
     ...state,
@@ -505,23 +626,62 @@ export function beginChamberRun(
       [chamberId]: {
         ...current,
         status: 'running',
-        runCount: current.runCount + 1,
+        executionMode,
+        activeRunId: runId,
+        moduleExecuted: false,
+        runCount: attemptNumber,
         usedCorrectedInput: nextUsedCorrected,
+        hasLocalPayload: false,
+        approvalDisposition: 'pending',
+        checkInStatus: 'not_checked_in',
         lastError: null,
+        ingress: {
+          source: submission.source,
+          version: submission.version,
+          payload: submission.payload,
+          requiredFields: submission.requiredFields,
+          optionalFields: submission.optionalFields,
+          upstreamReferences: submission.upstreamReferences,
+          validationResults: submission.validationResults,
+          receivedAt: timestamp,
+        },
+        processing: {
+          moduleId: options?.moduleMeta?.moduleId ?? null,
+          moduleName: options?.moduleMeta?.moduleName ?? null,
+          moduleVersion: options?.moduleMeta?.moduleVersion ?? null,
+          runId,
+          attemptNumber,
+          currentStage: null,
+          startedAtIso,
+          startedAtLabel: timestamp,
+          completedAtIso: null,
+          completedAtLabel: null,
+          elapsedMs: null,
+          events: [],
+          progress: null,
+          warnings: [],
+        },
+        egress: null,
+        verification: null,
+        attemptHistory: [...priorHistory, newAttempt],
       },
     },
     workbook: {
       ...state.workbook,
-      runnerStatus: `Running ${chamberId}`,
+      runnerStatus: options?.moduleMeta
+        ? `Running ${chamberId} (${runId})`
+        : `No module connected for ${chamberId}`,
       controlLevers: [
         {
           id: `CL-${state.clockTick}`,
           timestamp,
           chamberId,
           action: isRetry
-            ? `Operator triggered Retry on ${chamberId}`
-            : `Checked out ${def.inputLabel} -> Start ${chamberId}`,
-          gateStatus: `${chamberId} dispatched (awaiting inspection)`,
+            ? `Operator triggered Retry on ${chamberId} (${runId})`
+            : `Checked out ${def.inputLabel} -> Start ${chamberId} (${runId})`,
+          gateStatus: options?.moduleMeta
+            ? `${chamberId} dispatched (awaiting inspection)`
+            : `${chamberId} unconnected`,
           version: state.workbook.approvedInputVersion,
         },
         ...state.workbook.controlLevers,
@@ -531,12 +691,85 @@ export function beginChamberRun(
           id: `AO-${state.clockTick}`,
           timestamp,
           chamberId,
-          runner: `mara-runner-${def.flow.toLowerCase()}-${chamberId.toLowerCase()}`,
-          receipt: isRetry ? 'Retry dispatched with updated input' : 'Runner dispatched',
+          runner: runnerLabel,
+          receipt: agentReceipt,
           payloadLocation: 'Pending',
         },
         ...state.workbook.agentOperations,
       ],
+    },
+  };
+}
+
+export function recordChamberExecutionEvent(
+  state: WorkflowState,
+  chamberId: ChamberId,
+  runId: string,
+  event: Omit<ChamberExecutionEvent, 'id' | 'timestamp'> & { id?: string; timestamp?: string },
+  now: Date = new Date()
+): WorkflowState {
+  const current = state.chambers[chamberId];
+  if (current.status !== 'running' || current.activeRunId !== runId) {
+    return state;
+  }
+
+  const nextEvent: ChamberExecutionEvent = {
+    id: event.id ?? `EVT-${state.clockTick}-${current.processing.events.length + 1}`,
+    timestamp: event.timestamp ?? formatUtcTimestamp(now),
+    level: event.level,
+    stage: event.stage ?? null,
+    message: event.message,
+    details: event.details,
+  };
+
+  return {
+    ...state,
+    clockTick: state.clockTick + 1,
+    chambers: {
+      ...state.chambers,
+      [chamberId]: {
+        ...current,
+        processing: {
+          ...current.processing,
+          currentStage:
+            event.stage !== undefined && event.stage !== null
+              ? event.stage
+              : current.processing.currentStage,
+          events: [...current.processing.events, nextEvent],
+          warnings:
+            event.level === 'warning'
+              ? [...current.processing.warnings, event.message]
+              : current.processing.warnings,
+        },
+      },
+    },
+  };
+}
+
+export function updateChamberProgress(
+  state: WorkflowState,
+  chamberId: ChamberId,
+  runId: string,
+  progress: ChamberProgressInfo
+): WorkflowState {
+  const current = state.chambers[chamberId];
+  if (current.status !== 'running' || current.activeRunId !== runId) {
+    return state;
+  }
+
+  return {
+    ...state,
+    chambers: {
+      ...state.chambers,
+      [chamberId]: {
+        ...current,
+        processing: {
+          ...current.processing,
+          currentStage:
+            progress.stage !== undefined ? progress.stage : current.processing.currentStage,
+          progress: { ...progress },
+        },
+      },
     },
   };
 }
@@ -550,7 +783,27 @@ export function markChamberHung(
   const current = state.chambers[chamberId];
   if (current.status !== 'running') return state;
   const timestamp = formatUtcTimestamp(now);
-  const def = CHAMBER_DEFINITIONS[chamberId];
+  const completedAtIso = now.toISOString();
+  const elapsedMs = current.processing.startedAtIso
+    ? Math.max(0, now.getTime() - Date.parse(current.processing.startedAtIso))
+    : null;
+  const runnerLabel =
+    current.processing.moduleId && current.processing.moduleVersion
+      ? `${current.processing.moduleId}@${current.processing.moduleVersion}`
+      : 'unconnected';
+
+  const updatedHistory = current.attemptHistory.map((item) =>
+    item.runId === current.activeRunId
+      ? {
+          ...item,
+          status: 'hung' as const,
+          completedAtIso,
+          completedAtLabel: timestamp,
+          elapsedMs,
+          error: errorMessage,
+        }
+      : item
+  );
 
   return {
     ...state,
@@ -561,6 +814,13 @@ export function markChamberHung(
         ...current,
         status: 'hung',
         lastError: errorMessage,
+        processing: {
+          ...current.processing,
+          completedAtIso,
+          completedAtLabel: timestamp,
+          elapsedMs,
+        },
+        attemptHistory: updatedHistory,
       },
     },
     workbook: {
@@ -571,7 +831,7 @@ export function markChamberHung(
           id: `AO-${state.clockTick}`,
           timestamp,
           chamberId,
-          runner: `mara-runner-${def.flow.toLowerCase()}-${chamberId.toLowerCase()}`,
+          runner: runnerLabel,
           receipt: 'Dispatch stalled (heartbeat timeout)',
           payloadLocation: 'Pending',
         },
@@ -581,21 +841,49 @@ export function markChamberHung(
   };
 }
 
-export function completeChamberRun(
+export function failChamberRun(
   state: WorkflowState,
   chamberId: ChamberId,
-  options?: { heldReason?: string },
+  failure: ChamberExecutionFailure,
+  runId?: string,
   now: Date = new Date()
 ): WorkflowState {
   const current = state.chambers[chamberId];
-  if (current.status !== 'running') {
-    return state;
-  }
+  if (current.status !== 'running') return state;
+  if (runId && current.activeRunId !== runId) return state;
 
   const timestamp = formatUtcTimestamp(now);
-  const def = CHAMBER_DEFINITIONS[chamberId];
-  const isHeld = Boolean(options?.heldReason);
-  const nextStatus: ChamberStatus = isHeld ? 'held' : 'awaiting_approval';
+  const completedAtIso = failure.occurredAt ?? now.toISOString();
+  const elapsedMs = current.processing.startedAtIso
+    ? Math.max(0, Date.parse(completedAtIso) - Date.parse(current.processing.startedAtIso))
+    : null;
+  const nextStatus: ChamberStatus = failure.retryable === false ? 'held' : 'hung';
+  const runnerLabel =
+    current.processing.moduleId && current.processing.moduleVersion
+      ? `${current.processing.moduleId}@${current.processing.moduleVersion}`
+      : 'unconnected';
+
+  const errorEvent: ChamberExecutionEvent = {
+    id: `EVT-ERR-${state.clockTick}`,
+    timestamp,
+    level: 'error',
+    stage: failure.stage ?? current.processing.currentStage,
+    message: failure.message,
+    details: failure.details,
+  };
+
+  const updatedHistory = current.attemptHistory.map((item) =>
+    item.runId === current.activeRunId
+      ? {
+          ...item,
+          status: nextStatus,
+          completedAtIso,
+          completedAtLabel: timestamp,
+          elapsedMs,
+          error: failure.message,
+        }
+      : item
+  );
 
   return {
     ...state,
@@ -605,23 +893,198 @@ export function completeChamberRun(
       [chamberId]: {
         ...current,
         status: nextStatus,
-        hasLocalPayload: true,
-        lastError: options?.heldReason ?? null,
+        lastError: failure.message,
+        processing: {
+          ...current.processing,
+          currentStage: failure.stage ?? current.processing.currentStage,
+          completedAtIso,
+          completedAtLabel: timestamp,
+          elapsedMs,
+          events: [...current.processing.events, errorEvent],
+        },
+        attemptHistory: updatedHistory,
       },
     },
     workbook: {
       ...state.workbook,
-      runnerStatus: isHeld
-        ? `Assignment completed (${chamberId} held)`
-        : `Assignment completed (${chamberId} ready for review)`,
+      runnerStatus: nextStatus === 'hung' ? `Hung at ${chamberId}` : `Failed at ${chamberId}`,
       agentOperations: [
         {
           id: `AO-${state.clockTick}`,
           timestamp,
           chamberId,
-          runner: `mara-runner-${def.flow.toLowerCase()}-${chamberId.toLowerCase()}`,
-          receipt: 'Assignment completed',
-          payloadLocation: 'Local inspection area',
+          runner: runnerLabel,
+          receipt: `Execution failed: ${failure.message}`,
+          payloadLocation: 'Pending',
+        },
+        ...state.workbook.agentOperations,
+      ],
+    },
+  };
+}
+
+export interface CompleteChamberRunOptions {
+  heldReason?: string;
+  result?: ChamberModuleResult;
+  unconnected?: boolean;
+  runId?: string;
+}
+
+function getDefaultDownstreamDestination(chamberId: ChamberId): string {
+  const idx = ALL_CHAMBER_IDS.indexOf(chamberId);
+  if (idx >= 0 && idx < ALL_CHAMBER_IDS.length - 1) {
+    const nextId = ALL_CHAMBER_IDS[idx + 1];
+    return `${nextId} ${CHAMBER_DEFINITIONS[nextId].name}`;
+  }
+  return 'Final release package';
+}
+
+export function completeChamberRun(
+  state: WorkflowState,
+  chamberId: ChamberId,
+  options?: CompleteChamberRunOptions,
+  now: Date = new Date()
+): WorkflowState {
+  const current = state.chambers[chamberId];
+  if (current.status !== 'running') {
+    return state;
+  }
+  if (options?.runId && current.activeRunId !== options.runId) {
+    return state;
+  }
+
+  const timestamp = formatUtcTimestamp(now);
+  const completedAtIso = options?.result?.completedAt ?? now.toISOString();
+  const elapsedMs = current.processing.startedAtIso
+    ? Math.max(0, Date.parse(completedAtIso) - Date.parse(current.processing.startedAtIso))
+    : null;
+
+  const isExplicitUnconnected = Boolean(options?.unconnected);
+  const result = options?.result;
+
+  let verification: ChamberVerificationReport | null = current.verification;
+  let egress: ChamberEgressSnapshot | null = current.egress;
+  let hasLocalPayload = !isExplicitUnconnected;
+  let moduleExecuted = current.executionMode !== 'unconnected';
+  let mergedWarnings = [...current.processing.warnings];
+
+  if (result) {
+    moduleExecuted = true;
+    const payloadExists = result.payload !== undefined && result.payload !== null;
+    hasLocalPayload = payloadExists;
+    egress = {
+      artifactId: result.artifactId,
+      artifactVersion: result.artifactVersion,
+      schemaOrFormat: result.schemaOrFormat,
+      payload: result.payload,
+      humanPreview: result.humanPreview ?? null,
+      artifactLocation:
+        result.artifactLocation ??
+        (payloadExists ? 'Local inspection workspace (unapproved)' : null),
+      stagingStatus: payloadExists ? 'staged_local' : 'none',
+      provenance: result.provenance ?? null,
+      downstreamDestination:
+        result.downstreamDestination ?? getDefaultDownstreamDestination(chamberId),
+    };
+    verification = result.verification ?? {
+      disposition: 'unavailable',
+      independentVerificationStatus: 'not_verified',
+      receipt: null,
+      blockers: [],
+      checks: [],
+    };
+    if (result.warnings && result.warnings.length > 0) {
+      mergedWarnings = [...mergedWarnings, ...result.warnings];
+    }
+  } else if (isExplicitUnconnected) {
+    moduleExecuted = false;
+    hasLocalPayload = false;
+    egress = null;
+    verification = null;
+  }
+
+  const verificationBlocksApproval =
+    Boolean(verification) &&
+    (verification!.disposition === 'held' ||
+      verification!.disposition === 'failed' ||
+      verification!.blockers.length > 0);
+
+  const isHeld = Boolean(options?.heldReason) || verificationBlocksApproval;
+  const nextStatus: ChamberStatus = isHeld ? 'held' : 'awaiting_approval';
+  const nextError =
+    options?.heldReason ??
+    (verificationBlocksApproval && verification?.blockers[0]
+      ? verification.blockers[0]
+      : verificationBlocksApproval
+      ? `Verification ${verification?.disposition ?? 'held'} — operator cannot approve until resolved.`
+      : null);
+
+  const runnerLabel =
+    current.processing.moduleId && current.processing.moduleVersion
+      ? `${current.processing.moduleId}@${current.processing.moduleVersion}`
+      : 'unconnected';
+
+  const receipt = isExplicitUnconnected
+    ? 'No module connected — staged without computational output'
+    : isHeld
+    ? 'Execution returned with verification hold'
+    : 'Execution completed — staged downstairs for inspection';
+
+  const updatedHistory = current.attemptHistory.map((item) =>
+    item.runId === current.activeRunId
+      ? {
+          ...item,
+          status: nextStatus,
+          completedAtIso,
+          completedAtLabel: timestamp,
+          elapsedMs,
+          hasReturnedPayload: hasLocalPayload,
+          artifactId: egress?.artifactId ?? null,
+          artifactVersion: egress?.artifactVersion ?? null,
+          verificationDisposition: verification?.disposition ?? null,
+          error: nextError,
+        }
+      : item
+  );
+
+  return {
+    ...state,
+    clockTick: state.clockTick + 1,
+    chambers: {
+      ...state.chambers,
+      [chamberId]: {
+        ...current,
+        status: nextStatus,
+        moduleExecuted,
+        hasLocalPayload,
+        lastError: nextError,
+        processing: {
+          ...current.processing,
+          completedAtIso,
+          completedAtLabel: timestamp,
+          elapsedMs,
+          warnings: mergedWarnings,
+        },
+        egress,
+        verification,
+        attemptHistory: updatedHistory,
+      },
+    },
+    workbook: {
+      ...state.workbook,
+      runnerStatus: isExplicitUnconnected
+        ? `Unconnected (${chamberId} awaiting gate)`
+        : isHeld
+        ? `Held at ${chamberId}`
+        : `Staged locally (${chamberId} awaiting inspection)`,
+      agentOperations: [
+        {
+          id: `AO-${state.clockTick}`,
+          timestamp,
+          chamberId,
+          runner: runnerLabel,
+          receipt,
+          payloadLocation: hasLocalPayload ? 'Local inspection area' : 'Pending',
         },
         ...state.workbook.agentOperations,
       ],
@@ -655,6 +1118,17 @@ export function submitDisapproveReason(
   const current = state.chambers[chamberId];
   const timestamp = formatUtcTimestamp(now);
 
+  const updatedHistory = current.attemptHistory.map((item) =>
+    item.runId === current.activeRunId
+      ? {
+          ...item,
+          status: 'rejected' as const,
+          operatorDisposition: 'disapproved' as const,
+          rejectionReason: reason,
+        }
+      : item
+  );
+
   return {
     ...state,
     clockTick: state.clockTick + 1,
@@ -663,11 +1137,13 @@ export function submitDisapproveReason(
       [chamberId]: {
         ...current,
         status: 'rejected',
+        approvalDisposition: 'disapproved',
         rejectionReason: reason,
         rejectionHistory: [
           ...current.rejectionHistory,
           { attempt: current.runCount, reason, timestamp },
         ],
+        attemptHistory: updatedHistory,
       },
     },
     workbook: {
@@ -688,14 +1164,19 @@ export function submitDisapproveReason(
   };
 }
 
-export function retryChamberWithReason(state: WorkflowState, chamberId: ChamberId): WorkflowState {
+export function retryChamberWithReason(
+  state: WorkflowState,
+  chamberId: ChamberId,
+  options?: Omit<BeginChamberRunOptions, 'isRetry'>,
+  now: Date = new Date()
+): WorkflowState {
   const current = state.chambers[chamberId];
   let prepared = state;
   if (current.status !== 'hung' && current.status !== 'rejected') {
     if (state.disapproveDraft.trim().length === 0) return state;
-    prepared = submitDisapproveReason(state, chamberId);
+    prepared = submitDisapproveReason(state, chamberId, now);
   }
-  return beginChamberRun(prepared, chamberId, { isRetry: true });
+  return beginChamberRun(prepared, chamberId, { ...options, isRetry: true }, now);
 }
 
 export function restartLeg(
@@ -766,6 +1247,16 @@ export function failChamberCheckIn(
   const current = state.chambers[chamberId];
   const timestamp = formatUtcTimestamp(now);
 
+  const updatedHistory = current.attemptHistory.map((item) =>
+    item.runId === current.activeRunId
+      ? {
+          ...item,
+          status: 'checkin_failed' as const,
+          error: errorMessage,
+        }
+      : item
+  );
+
   return {
     ...state,
     clockTick: state.clockTick + 1,
@@ -774,7 +1265,9 @@ export function failChamberCheckIn(
       [chamberId]: {
         ...current,
         status: 'checkin_failed',
+        checkInStatus: 'checkin_failed',
         lastError: errorMessage,
+        attemptHistory: updatedHistory,
       },
     },
     workbook: {
@@ -798,7 +1291,8 @@ export function failChamberCheckIn(
 export function approveChamber(
   state: WorkflowState,
   chamberId: ChamberId,
-  now: Date = new Date()
+  now: Date = new Date(),
+  options?: { propagation?: ChamberPropagationResult }
 ): WorkflowState {
   if (!canApproveChamber(state, chamberId)) {
     return state;
@@ -808,11 +1302,41 @@ export function approveChamber(
   const timestamp = formatUtcTimestamp(now);
   const def = CHAMBER_DEFINITIONS[chamberId];
 
-  const version = current.usedCorrectedInput
-    ? `v${current.runCount}.1-verified`
-    : `v${Math.max(1, current.runCount)}.0`;
+  const version =
+    options?.propagation?.checkedInVersion ??
+    current.egress?.artifactVersion ??
+    (current.usedCorrectedInput
+      ? `v${current.runCount}.1-verified`
+      : `v${Math.max(1, current.runCount)}.0`);
+
   const idx = ALL_CHAMBER_IDS.indexOf(chamberId);
-  const nextChamberId = idx >= 0 && idx < ALL_CHAMBER_IDS.length - 1 ? ALL_CHAMBER_IDS[idx + 1] : null;
+  const nextChamberId =
+    options?.propagation?.propagatedTo !== undefined
+      ? options.propagation.propagatedTo
+      : idx >= 0 && idx < ALL_CHAMBER_IDS.length - 1
+      ? ALL_CHAMBER_IDS[idx + 1]
+      : null;
+
+  const updatedEgress: ChamberEgressSnapshot | null = current.egress
+    ? {
+        ...current.egress,
+        stagingStatus: 'checked_in_shared',
+        artifactLocation:
+          options?.propagation?.sharedLibraryLocation ??
+          'Shared library (checked in)',
+      }
+    : null;
+
+  const updatedHistory = current.attemptHistory.map((item) =>
+    item.runId === current.activeRunId
+      ? {
+          ...item,
+          status: 'approved' as const,
+          operatorDisposition: 'approved' as const,
+          artifactVersion: updatedEgress?.artifactVersion ?? version,
+        }
+      : item
+  );
 
   const updatedChambers: Record<ChamberId, ChamberRuntime> = {
     ...state.chambers,
@@ -820,7 +1344,11 @@ export function approveChamber(
       ...current,
       status: 'approved',
       approvedVersion: version,
+      approvalDisposition: 'approved',
+      checkInStatus: 'checked_in',
       lastError: null,
+      egress: updatedEgress,
+      attemptHistory: updatedHistory,
     },
   };
 
@@ -839,6 +1367,11 @@ export function approveChamber(
     nextSelected[nextFlow] = nextChamberId;
   }
 
+  const runnerLabel =
+    current.processing.moduleId && current.processing.moduleVersion
+      ? `${current.processing.moduleId}@${current.processing.moduleVersion}`
+      : 'unconnected';
+
   return {
     ...state,
     clockTick: state.clockTick + 1,
@@ -851,7 +1384,9 @@ export function approveChamber(
     workbook: {
       ...state.workbook,
       currentGate: nextChamberId ?? chamberId,
-      approvedInputVersion: `${chamberId} ${version}`,
+      approvedInputVersion: current.moduleExecuted
+        ? `${chamberId} ${version}`
+        : `${chamberId} ${version} (no module)`,
       runnerStatus: nextChamberId ? `Idle — ${nextChamberId} ready` : 'Flow C released',
       latestApprovedCheckIn: `${chamberId} ${def.name} (${version}) at ${timestamp}`,
       controlLevers: [
@@ -859,7 +1394,9 @@ export function approveChamber(
           id: `CL-${state.clockTick}`,
           timestamp,
           chamberId,
-          action: `Approved ${chamberId} (${def.outputLabel})`,
+          action: current.moduleExecuted
+            ? `Approved ${chamberId} (${def.outputLabel})`
+            : `Approved ${chamberId} gate (unconnected)`,
           gateStatus: nextChamberId ? `Advanced gate -> ${nextChamberId}` : 'C5 Released',
           version,
         },
@@ -870,9 +1407,11 @@ export function approveChamber(
           id: `AO-${state.clockTick}`,
           timestamp,
           chamberId,
-          runner: `mara-runner-${def.flow.toLowerCase()}-${chamberId.toLowerCase()}`,
-          receipt: `Checked in (${version})`,
-          payloadLocation: 'Shared library',
+          runner: runnerLabel,
+          receipt: current.moduleExecuted
+            ? `Checked in (${version})`
+            : `Gate checked in without module artifact (${version})`,
+          payloadLocation: current.hasLocalPayload ? 'Shared library' : 'Pending',
         },
         ...state.workbook.agentOperations,
       ],
