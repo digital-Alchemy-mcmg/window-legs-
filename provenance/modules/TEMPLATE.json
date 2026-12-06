@@ -1,0 +1,17 @@
+{
+  "module_id": "MARA-MODULE-UNASSIGNED",
+  "origin_repository": null,
+  "origin_commit": null,
+  "original_files": [],
+  "dependencies": [],
+  "runtime_requirements": [],
+  "input_contract": null,
+  "output_contract": null,
+  "test_references": [],
+  "verification_receipts": [],
+  "destination_chamber": null,
+  "integration_modifications": [],
+  "construction_authorization": null,
+  "status": "TEMPLATE_NOT_ADMISSIBLE"
+}
+

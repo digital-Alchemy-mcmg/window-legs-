@@ -1,0 +1,39 @@
+{
+  "baseline_id": "MARA-BASELINE-AI-STUDIO-001",
+  "repository": "digital-Alchemy-mcmg/window-legs-",
+  "commit": "de7740c2ea6699207e8c9bb52514a725a04b5939",
+  "reference": "baseline/ai-studio-de7740c",
+  "archive": {
+    "local_path": "/workspace/baselines/window-legs-de7740c2ea6699207e8c9bb52514a725a04b5939.tar.gz",
+    "repository_path": "provenance/baseline/archive/window-legs-de7740c2-baseline.tar.gz",
+    "storage": "private GitHub repository object, pinned by archive/mara-baseline-de7740c",
+    "sha256": "341c551ed3d08ceffab8ca796863796d6a6fb68d83036164310d315c96a940a8"
+  },
+  "files": {
+    ".env.example":"b6d12c728de0aac8b0bc6239e53aa8088c1431bcb4f9a3d61e5e8a2df1c7c400",
+    ".gitignore":"db691f14fcf678985362a42c6aedb581e42cd6bb99962ce1b44aea460fb2a4df",
+    "index.html":"8d8b4095626dca0dd6a27b7ea94816ba29f0e75b96fb1fe92c4529a8ba5abc7b",
+    "metadata.json":"a0c148406059452f49945cf1773fa59e36896a30a35c27ca001b005ab2952a45",
+    "package.json":"1dde28eccd794865b44b8aa7918594f5eff1371e33238c9a3f94c713a1e4fe6e",
+    "src/App.tsx":"b688176eeeef6e09e86a7c60a8118f006aaed6507f3d55317d8af6a3c2bc05e3",
+    "src/components/ChamberWorkspace.tsx":"97d2f4207a9c04a6e40a4c0f0cbe6e86b27ae2f7f9392157cfaa2adc397666d6",
+    "src/components/FlowAccordion.tsx":"8398676bb64b0869628e4357e6791a68acfa48969ee04dd87cec611eaf1a1042",
+    "src/components/StatusText.tsx":"27dfa2afd1b0c4f0a16610984e956b199755dedf104e7283a2a5c29fb315fe00",
+    "src/components/TopBar.tsx":"1d7c20b86d55350d6b82ca9df324f40785f3afa8f19f5c029af62878dd4cfcb8",
+    "src/components/WorkbookStrip.tsx":"18257ef69887cae3884599a1c6daa3f629ced48e204907dbdbebcdcba4a45220",
+    "src/components/chamberViews/FactoryViews.tsx":"60b87dfafa0cb0886035ec660be39a4b5a99de0622478fae25ce437cf7a9de22",
+    "src/components/chamberViews/MaraViews.tsx":"9b3bb64ef508067532d2b28742a42de285713b16383a17b6c92f2387ac3a7931",
+    "src/components/chamberViews/ScoutViews.tsx":"a64c56c6c1bb6eda4f1ebae6cb1ed642716a0f2177d4a277c09c56821ee54678",
+    "src/components/chamberViews/SecondaryTabViews.tsx":"a60708e17dddc4175fe38ec9c7fa39cd4bfef4f490a969bfa2c072bc82c34ac2",
+    "src/data/syntheticWorkflow.ts":"4e733cc95c6ff5d3051f122725cfe91f713e5d9ea2dfa137d92c9490e041109c",
+    "src/data/workflowStructure.ts":"717a43765d4f425469056d8ff697b28900d3387cbda5befebb337b06b1dc1e8e",
+    "src/engine/workflowEngine.test.ts":"775aa8846e74363678035fabb6194a026d30bb170f37fa7368c6e540e3181a64",
+    "src/engine/workflowEngine.ts":"c977af2fe5d57170e6d7455c6b416288eb6520f2bd5d6e7538043948bac32bda",
+    "src/index.css":"28668e0868297f482042ed6f50f22b76492db30f7c0d7ebd26f6e3e5e95f63dc",
+    "src/main.tsx":"30d02ee59cb6576973dea4368093b2dcae692a40668f288fdbc66a114873fcd3",
+    "src/types/mara.ts":"9c105f4c9eb4cd030bd3093c06c60ae66e2f722a01a1956116e865499b03ffd3",
+    "tsconfig.json":"cbc914147cc208c35cb5f6d405f0f0bc3c1c76ae76bf45bbc4f588b924492d2a",
+    "vite.config.ts":"5c317b39e41ca016ab32286f970e72d6a20a8df2f7db81ac61e661a7d3e4760d"
+  }
+}
+

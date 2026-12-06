@@ -1,0 +1,27 @@
+{
+  "repository": "digital-Alchemy-mcmg/window-legs-",
+  "default_branch": "main",
+  "required_status_check": "governance",
+  "required_pull_request_reviews": 1,
+  "dismiss_stale_reviews": true,
+  "require_code_owner_review": true,
+  "require_conversation_resolution": true,
+  "require_linear_history": true,
+  "allow_force_pushes": false,
+  "allow_deletions": false,
+  "enforce_admins": true,
+  "baseline_reference": "baseline/ai-studio-de7740c",
+  "custodial_schedule": "17 */6 * * *",
+  "custodial_schedule_activation": "PENDING_DEFAULT_BRANCH_MERGE",
+  "configuration_status": "BLOCKED_BY_GITHUB_PLAN_AND_INTEGRATION_PERMISSIONS",
+  "observed_at_utc": "2026-12-06T14:34:00Z",
+  "observed_restrictions": [
+    "Branch protection read/write API: HTTP 403 Resource not accessible by integration",
+    "Repository rulesets API: HTTP 403 Upgrade to GitHub Pro or make this repository public",
+    "Repository settings update API: HTTP 403 Resource not accessible by integration",
+    "Actions default workflow permissions API: HTTP 403 Resource not accessible by integration",
+    "Tag protection cannot be represented as enforced while rulesets and settings writes are unavailable"
+  ],
+  "limitation": "Required controls are declared and CI is operational, but GitHub does not technically enforce review, status-check, force-push, deletion, administrator, or tag-protection rules for this private repository through the available plan and integration. The PR must remain unmerged and issue #1 open until an authorized administrator establishes equivalent protections and an independent verifier confirms them."
+}
+

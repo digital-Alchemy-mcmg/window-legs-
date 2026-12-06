@@ -1,0 +1,77 @@
+name: custodial-inspection
+
+on:
+  pull_request:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - id: verify
+        continue-on-error: true
+        run: npm run verify
+      - name: Generate receipt
+        if: always()
+        env:
+          VERIFICATION_OUTCOME: ${{ steps.verify.outcome }}
+          RECEIPT_PATH: receipts/runtime/custodial-inspection.json
+        run: npm run inspection-receipt
+      - name: Upload receipt artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: custodial-inspection-${{ github.run_id }}-${{ github.run_attempt }}
+          path: receipts/runtime/custodial-inspection.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Persist receipt to inspection ledger
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const title = 'MARA custodial inspection ledger';
+            const { data: issues } = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              labels: 'governance,custodial-inspection',
+              per_page: 100,
+            });
+            let issue = issues.find((candidate) => candidate.title === title);
+            if (!issue) {
+              const created = await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                labels: ['governance', 'custodial-inspection'],
+                body: 'Persistent ledger for six-hour MARA custodial inspection receipts. Do not close while MARA-GOV-001 remains active.',
+              });
+              issue = created.data;
+            }
+            const receipt = fs.readFileSync('receipts/runtime/custodial-inspection.json', 'utf8');
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issue.number,
+              body: `### Inspection receipt\n\nRun: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}\n\n\`\`\`json\n${receipt}\n\`\`\``,
+            });
+      - name: Enforce inspection outcome
+        if: steps.verify.outcome != 'success'
+        run: exit 1
+
