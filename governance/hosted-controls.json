@@ -11,6 +11,8 @@
   "allow_deletions": false,
   "enforce_admins": true,
   "baseline_reference": "baseline/ai-studio-de7740c",
+  "custodial_schedule": "17 */6 * * *",
+  "custodial_schedule_activation": "PENDING_DEFAULT_BRANCH_MERGE",
   "configuration_status": "PENDING_REMOTE_CONFIGURATION_AND_VERIFICATION",
   "limitation": "This file declares required hosted controls; it does not configure GitHub. Until verified on the remote, merge and release operations that depend on these protections remain blocked."
 }
