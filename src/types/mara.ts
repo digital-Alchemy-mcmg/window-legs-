@@ -1,0 +1,180 @@
+export type FlowId = 'A' | 'B' | 'C';
+
+export type ChamberId =
+  | 'A1' | 'A2' | 'A3' | 'A4' | 'A5'
+  | 'B1' | 'B2' | 'B3' | 'B4' | 'B5'
+  | 'C1' | 'C2' | 'C3' | 'C4' | 'C5';
+
+export type EntryMode = 'supplied_job' | 'scout';
+
+export type ChamberStatus =
+  | 'waiting'
+  | 'ready'
+  | 'running'
+  | 'hung'
+  | 'awaiting_approval'
+  | 'held'
+  | 'rejected'
+  | 'checkin_failed'
+  | 'approved'
+  | 'bypassed';
+
+export type InspectionTab =
+  | 'work'
+  | 'ingress'
+  | 'processing'
+  | 'egress'
+  | 'verification'
+  | 'dependencies'
+  | 'operational_state';
+
+export interface ChamberDefinition {
+  id: ChamberId;
+  flow: FlowId;
+  name: string;
+  shortQuestion: string;
+  inputLabel: string;
+  outputLabel: string;
+}
+
+export interface FlowDefinition {
+  id: FlowId;
+  title: string;
+  chambers: ChamberId[];
+}
+
+export interface SecondaryInspectionData {
+  ingress: {
+    source: string;
+    version: string;
+    payloadSummary: string;
+    fields: Array<{ key: string; value: string }>;
+  };
+  processing: {
+    runnerName: string;
+    strategy: string;
+    steps: string[];
+  };
+  egress: {
+    targetArtifact: string;
+    schema: string;
+    summary: string;
+  };
+  verification: {
+    gateRule: string;
+    checks: Array<{ check: string; outcome: 'Pass' | 'Fail' | 'Pending'; detail: string }>;
+  };
+  dependencies: {
+    upstream: string[];
+    services: string[];
+  };
+  operationalState: {
+    cloudLock: string;
+    localWorkspace: string;
+    retryPolicy: string;
+  };
+}
+
+export interface PostingSegment {
+  id: string;
+  section: string;
+  text: string;
+  clauseId?: string;
+}
+
+export interface PostingIntakeDraft {
+  title: string;
+  organization: string;
+  location: string;
+  compensation: string;
+  postingText: string;
+}
+
+export interface AdmittedPosting {
+  jobId: string;
+  title: string;
+  organization: string;
+  location: string;
+  compensation: string;
+  admittedAt: string;
+  segments: PostingSegment[];
+}
+
+export interface ScoutSearchCriteria {
+  targetTitles: string;
+  locations: string;
+  sourceBoards: string;
+  exclusions: string;
+  maxAgeDays: string;
+}
+
+export interface ChamberRuntime {
+  id: ChamberId;
+  status: ChamberStatus;
+  runCount: number;
+  usedCorrectedInput: boolean;
+  hasLocalPayload: boolean;
+  rejectionReason: string;
+  rejectionHistory: Array<{ attempt: number; reason: string; timestamp: string }>;
+  approvedVersion: string | null;
+  lastError: string | null;
+}
+
+export interface VoyantSessionState {
+  url: string;
+  status: 'unverified' | 'checking' | 'reachable' | 'unreachable';
+  checkedAt: string | null;
+  corpusLabel: string | null;
+  documentCount: number | null;
+}
+
+export interface VoyantProbeResult {
+  reachable: boolean;
+  corpusLabel: string | null;
+  documentCount: number | null;
+  errorMessage?: string;
+}
+
+export interface WorkbookControlLeverEntry {
+  id: string;
+  timestamp: string;
+  chamberId: ChamberId;
+  action: string;
+  gateStatus: string;
+  version: string;
+}
+
+export interface WorkbookAgentOpEntry {
+  id: string;
+  timestamp: string;
+  chamberId: ChamberId;
+  runner: string;
+  receipt: string;
+  payloadLocation: 'Local inspection area' | 'Shared library' | 'Pending';
+}
+
+export interface CloudWorkbookState {
+  connectionStatus: 'disconnected' | 'connected';
+  currentGate: ChamberId;
+  approvedInputVersion: string;
+  runnerStatus: string;
+  latestApprovedCheckIn: string;
+  controlLevers: WorkbookControlLeverEntry[];
+  agentOperations: WorkbookAgentOpEntry[];
+}
+
+export interface WorkflowState {
+  entryMode: EntryMode;
+  expandedFlow: FlowId;
+  selectedChamberByFlow: Record<FlowId, ChamberId>;
+  activeTab: InspectionTab;
+  chambers: Record<ChamberId, ChamberRuntime>;
+  postingDraft: PostingIntakeDraft;
+  admittedPosting: AdmittedPosting | null;
+  scoutCriteria: ScoutSearchCriteria;
+  voyant: VoyantSessionState;
+  disapproveDraft: string;
+  isDisapproveOpen: boolean;
+  workbook: CloudWorkbookState;
+  clockTick: number;
+}

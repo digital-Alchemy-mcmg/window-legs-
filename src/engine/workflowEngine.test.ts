@@ -1,0 +1,230 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  admitSuppliedPosting,
+  applyVoyantProbeResult,
+  approveChamber,
+  beginChamberRun,
+  canAdmitPosting,
+  canApproveChamber,
+  canRetryChamber,
+  canStartChamber,
+  completeChamberRun,
+  createInitialState,
+  failChamberCheckIn,
+  getChamberStatusText,
+  getFlowSummary,
+  markChamberHung,
+  openDisapproveBox,
+  restartLeg,
+  retryChamberWithReason,
+  setVoyantUrl,
+  submitDisapproveReason,
+  updateDisapproveDraft,
+  updatePostingDraft,
+  updateScoutCriteria,
+} from './workflowEngine.ts';
+import { DEMO_VOYANT_URL, SCOUT_SYNTHETIC_DATA, SYNTHETIC_POSTING } from '../data/syntheticWorkflow.ts';
+
+function runAndComplete(
+  state: ReturnType<typeof createInitialState>,
+  chamberId: Parameters<typeof beginChamberRun>[1],
+  options?: { heldReason?: string }
+) {
+  const started = beginChamberRun(state, chamberId);
+  return completeChamberRun(started, chamberId, options);
+}
+
+function admitTestPosting(state: ReturnType<typeof createInitialState>) {
+  const drafted = updatePostingDraft(state, {
+    title: SYNTHETIC_POSTING.title,
+    organization: SYNTHETIC_POSTING.organization,
+    location: SYNTHETIC_POSTING.location,
+    compensation: SYNTHETIC_POSTING.compensation,
+    postingText: SYNTHETIC_POSTING.segments.map((s) => s.text).join('\n'),
+  });
+  return admitSuppliedPosting(drafted);
+}
+
+test('fresh supplied_job session starts empty, disconnected, and does not bypass Scout until posting admitted', () => {
+  const state = createInitialState('supplied_job');
+  assert.equal(state.expandedFlow, 'B');
+  assert.equal(state.selectedChamberByFlow.B, 'B1');
+  assert.equal(state.admittedPosting, null);
+  assert.equal(state.workbook.connectionStatus, 'disconnected');
+  assert.equal(state.workbook.approvedInputVersion, 'None');
+  assert.equal(state.workbook.latestApprovedCheckIn, 'None');
+  assert.equal(state.workbook.controlLevers.length, 0);
+  assert.equal(state.workbook.agentOperations.length, 0);
+  assert.equal(getFlowSummary(state, 'A').isBypassed, false);
+  assert.equal(state.chambers.A1.status, 'waiting');
+  assert.equal(getChamberStatusText(state, 'B1'), 'Awaiting posting');
+  assert.equal(canStartChamber(state, 'B1'), false);
+  assert.equal(canAdmitPosting(state), false);
+});
+
+test('admitting a typed posting assigns a job ID, marks Scout bypassed, and requires corpus check for B1 Start', () => {
+  let state = createInitialState('supplied_job');
+  state = admitTestPosting(state);
+
+  assert.ok(state.admittedPosting);
+  assert.match(state.admittedPosting.jobId, /^JOB-/);
+  assert.equal(getFlowSummary(state, 'A').isBypassed, true);
+  assert.equal(getFlowSummary(state, 'A').label, 'Bypassed — operator supplied job');
+  assert.equal(state.chambers.A1.status, 'bypassed');
+  assert.match(state.workbook.approvedInputVersion, /^JOB-/);
+  assert.match(state.workbook.latestApprovedCheckIn, /^Admitted JOB-/);
+  assert.equal(getChamberStatusText(state, 'B1'), 'Awaiting corpus check');
+  assert.equal(canStartChamber(state, 'B1'), false);
+
+  // Disconnected Voyant leaves metadata empty and B1 unstartable
+  state = setVoyantUrl(state, DEMO_VOYANT_URL);
+  state = applyVoyantProbeResult(state, {
+    reachable: false,
+    corpusLabel: null,
+    documentCount: null,
+  });
+  assert.equal(state.voyant.status, 'unreachable');
+  assert.equal(state.voyant.documentCount, null);
+  assert.equal(state.voyant.corpusLabel, null);
+  assert.equal(getChamberStatusText(state, 'B1'), 'Awaiting corpus check');
+  assert.equal(canStartChamber(state, 'B1'), false);
+
+  // Reachable Voyant unlocks B1 Start and shows Ready to start
+  state = applyVoyantProbeResult(state, {
+    reachable: true,
+    corpusLabel: 'test-corpus',
+    documentCount: 18,
+  });
+  assert.equal(state.voyant.status, 'reachable');
+  assert.equal(getChamberStatusText(state, 'B1'), 'Ready to start');
+  assert.equal(canStartChamber(state, 'B1'), true);
+});
+
+test('fresh session clears prior posting and admission', () => {
+  let state = admitTestPosting(createInitialState('supplied_job'));
+  assert.ok(state.admittedPosting);
+
+  const fresh = createInitialState('supplied_job');
+  assert.equal(fresh.admittedPosting, null);
+  assert.equal(fresh.workbook.approvedInputVersion, 'None');
+  assert.equal(fresh.workbook.latestApprovedCheckIn, 'None');
+  assert.equal(getFlowSummary(fresh, 'A').isBypassed, false);
+});
+
+test('B4 hold blocks B5 until disapproved, retried with reason, and approved', () => {
+  let state = admitTestPosting(createInitialState('supplied_job'));
+  state = setVoyantUrl(state, DEMO_VOYANT_URL);
+  state = applyVoyantProbeResult(state, {
+    reachable: true,
+    corpusLabel: 'test-corpus',
+    documentCount: 18,
+  });
+
+  state = approveChamber(runAndComplete(state, 'B1'), 'B1');
+  assert.equal(state.selectedChamberByFlow.B, 'B2');
+  assert.equal(state.chambers.B2.status, 'ready');
+
+  state = approveChamber(runAndComplete(state, 'B2'), 'B2');
+  state = approveChamber(runAndComplete(state, 'B3'), 'B3');
+  assert.equal(state.selectedChamberByFlow.B, 'B4');
+
+  state = runAndComplete(state, 'B4', { heldReason: 'Bad passage locator on BND-04' });
+  assert.equal(state.chambers.B4.status, 'held');
+  assert.equal(canApproveChamber(state, 'B4'), false);
+  assert.equal(state.chambers.B5.status, 'waiting');
+  assert.equal(canRetryChamber(state, 'B4'), false);
+
+  state = openDisapproveBox(state, 'B4');
+  state = updateDisapproveDraft(state, 'Relocate BND-04 to §3.4 lines 62-68');
+  state = submitDisapproveReason(state, 'B4');
+  assert.equal(state.chambers.B4.status, 'rejected');
+  assert.equal(canRetryChamber(state, 'B4'), true);
+
+  state = retryChamberWithReason(state, 'B4');
+  state = completeChamberRun(state, 'B4');
+  assert.equal(state.chambers.B4.usedCorrectedInput, true);
+  assert.equal(state.chambers.B4.status, 'awaiting_approval');
+  assert.equal(canRetryChamber(state, 'B4'), false);
+
+  state = approveChamber(state, 'B4');
+  assert.equal(state.selectedChamberByFlow.B, 'B5');
+  assert.equal(state.chambers.B5.status, 'ready');
+
+  state = approveChamber(runAndComplete(state, 'B5'), 'B5');
+  assert.equal(state.expandedFlow, 'C');
+  assert.equal(state.selectedChamberByFlow.C, 'C1');
+  assert.equal(state.chambers.C1.status, 'ready');
+});
+
+test('hung run enables Retry and failed check-in preserves result for retry Approve', () => {
+  let state = admitTestPosting(createInitialState('supplied_job'));
+  state = setVoyantUrl(state, DEMO_VOYANT_URL);
+  state = applyVoyantProbeResult(state, {
+    reachable: true,
+    corpusLabel: 'test-corpus',
+    documentCount: 18,
+  });
+
+  state = beginChamberRun(state, 'B1');
+  state = markChamberHung(state, 'B1');
+  assert.equal(state.chambers.B1.status, 'hung');
+  assert.equal(canRetryChamber(state, 'B1'), true);
+
+  state = retryChamberWithReason(state, 'B1');
+  state = completeChamberRun(state, 'B1');
+  assert.equal(state.chambers.B1.status, 'awaiting_approval');
+  assert.equal(state.chambers.B1.hasLocalPayload, true);
+
+  state = failChamberCheckIn(state, 'B1');
+  assert.equal(state.chambers.B1.status, 'checkin_failed');
+  assert.equal(state.chambers.B1.hasLocalPayload, true);
+  assert.equal(state.selectedChamberByFlow.B, 'B1');
+
+  state = approveChamber(state, 'B1');
+  assert.equal(state.chambers.B1.status, 'approved');
+  assert.equal(state.selectedChamberByFlow.B, 'B2');
+});
+
+test('Start with Scout opens blank criteria, requires criteria to enable A1 Start, and progresses A1..A5 into B1', () => {
+  let state = createInitialState('scout');
+  assert.equal(state.expandedFlow, 'A');
+  assert.equal(state.selectedChamberByFlow.A, 'A1');
+  assert.equal(state.scoutCriteria.targetTitles, '');
+  assert.equal(state.scoutCriteria.locations, '');
+  assert.equal(state.scoutCriteria.sourceBoards, '');
+  assert.equal(state.scoutCriteria.exclusions, '');
+  assert.equal(state.scoutCriteria.maxAgeDays, '');
+  assert.equal(getChamberStatusText(state, 'A1'), 'Awaiting search criteria');
+  assert.equal(canStartChamber(state, 'A1'), false);
+
+  state = updateScoutCriteria(state, {
+    targetTitles: SCOUT_SYNTHETIC_DATA.A1.targetTitles.join(', '),
+    locations: SCOUT_SYNTHETIC_DATA.A1.locations.join(', '),
+    sourceBoards: SCOUT_SYNTHETIC_DATA.A1.sourceBoards.join(', '),
+  });
+  assert.equal(getChamberStatusText(state, 'A1'), 'Ready to start');
+  assert.equal(canStartChamber(state, 'A1'), true);
+
+  for (const id of ['A1', 'A2', 'A3', 'A4', 'A5'] as const) {
+    state = approveChamber(runAndComplete(state, id), id);
+  }
+  assert.equal(state.expandedFlow, 'B');
+  assert.equal(state.selectedChamberByFlow.B, 'B1');
+  assert.equal(state.chambers.B1.status, 'ready');
+  assert.equal(getChamberStatusText(state, 'B1'), 'Awaiting corpus check');
+
+  state = setVoyantUrl(state, DEMO_VOYANT_URL);
+  state = applyVoyantProbeResult(state, {
+    reachable: true,
+    corpusLabel: 'test-corpus',
+    documentCount: 18,
+  });
+  state = approveChamber(runAndComplete(state, 'B1'), 'B1');
+  assert.equal(state.selectedChamberByFlow.B, 'B2');
+
+  state = restartLeg(state, 'B');
+  assert.equal(state.selectedChamberByFlow.B, 'B1');
+  assert.equal(state.chambers.B1.status, 'ready');
+  assert.equal(state.chambers.B2.status, 'waiting');
+});
