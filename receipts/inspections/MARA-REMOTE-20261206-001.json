@@ -1,0 +1,40 @@
+{
+  "inspection_id": "MARA-REMOTE-20261206-001",
+  "timestamp_utc": "2026-12-06T14:34:00Z",
+  "commit_sha": "02464045b846e3dd93a3f5f0195fc3b8a37a8697",
+  "checks": [
+    {"name":"governance branch published","outcome":"PASS","url":"https://github.com/digital-Alchemy-mcmg/window-legs-/tree/governance/mara-gov-001"},
+    {"name":"baseline tag published","outcome":"PASS","url":"https://github.com/digital-Alchemy-mcmg/window-legs-/tree/baseline/ai-studio-de7740c"},
+    {"name":"governance pull request opened without approval or merge","outcome":"PASS","url":"https://github.com/digital-Alchemy-mcmg/window-legs-/pull/2"},
+    {"name":"access-controlled recovery archive round-trip SHA-256","outcome":"PASS","sha256":"341c551ed3d08ceffab8ca796863796d6a6fb68d83036164310d315c96a940a8"},
+    {"name":"hosted custodial inspection execution","outcome":"PASS","url":"https://github.com/digital-Alchemy-mcmg/window-legs-/actions/runs/47661380606"},
+    {"name":"persistent custodial receipt","outcome":"PASS","url":"https://github.com/digital-Alchemy-mcmg/window-legs-/issues/3#issuecomment-7459074702"},
+    {"name":"recurring six-hour schedule activation","outcome":"BLOCKED"},
+    {"name":"remote branch and tag protections","outcome":"BLOCKED"},
+    {"name":"independent verification","outcome":"BLOCKED"}
+  ],
+  "evidence": [
+    "https://github.com/digital-Alchemy-mcmg/window-legs-/pull/2",
+    "https://github.com/digital-Alchemy-mcmg/window-legs-/actions/runs/47661380557",
+    "https://github.com/digital-Alchemy-mcmg/window-legs-/actions/runs/47661380606",
+    "https://github.com/digital-Alchemy-mcmg/window-legs-/issues/3#issuecomment-7459074702",
+    "https://api.github.com/repos/digital-Alchemy-mcmg/window-legs-/actions/artifacts/15993280133/zip"
+  ],
+  "violations": [],
+  "actions": [
+    "Published governance branch and baseline/archive tags",
+    "Opened unapproved and unmerged pull request",
+    "Stored archive in private Git object and verified remote download hash",
+    "Registered six-hour workflow and verified the inspection corridor on pull request",
+    "Persisted execution receipt in issue ledger"
+  ],
+  "blockers": [
+    "GitHub protection and settings APIs reject the available integration token with HTTP 403",
+    "Repository rulesets for this private repository require GitHub Pro or public visibility",
+    "GitHub scheduled workflows execute only from the default branch; activation awaits independent merge",
+    "No independent verifier is currently assigned or has posted evidence"
+  ],
+  "operator_acknowledgment_required": true,
+  "disposition": "BLOCKED"
+}
+

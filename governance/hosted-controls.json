@@ -13,7 +13,15 @@
   "baseline_reference": "baseline/ai-studio-de7740c",
   "custodial_schedule": "17 */6 * * *",
   "custodial_schedule_activation": "PENDING_DEFAULT_BRANCH_MERGE",
-  "configuration_status": "PENDING_REMOTE_CONFIGURATION_AND_VERIFICATION",
-  "limitation": "This file declares required hosted controls; it does not configure GitHub. Until verified on the remote, merge and release operations that depend on these protections remain blocked."
+  "configuration_status": "BLOCKED_BY_GITHUB_PLAN_AND_INTEGRATION_PERMISSIONS",
+  "observed_at_utc": "2026-12-06T14:34:00Z",
+  "observed_restrictions": [
+    "Branch protection read/write API: HTTP 403 Resource not accessible by integration",
+    "Repository rulesets API: HTTP 403 Upgrade to GitHub Pro or make this repository public",
+    "Repository settings update API: HTTP 403 Resource not accessible by integration",
+    "Actions default workflow permissions API: HTTP 403 Resource not accessible by integration",
+    "Tag protection cannot be represented as enforced while rulesets and settings writes are unavailable"
+  ],
+  "limitation": "Required controls are declared and CI is operational, but GitHub does not technically enforce review, status-check, force-push, deletion, administrator, or tag-protection rules for this private repository through the available plan and integration. The PR must remain unmerged and issue #1 open until an authorized administrator establishes equivalent protections and an independent verifier confirms them."
 }
 
