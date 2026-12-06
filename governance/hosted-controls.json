@@ -1,0 +1,17 @@
+{
+  "repository": "digital-Alchemy-mcmg/window-legs-",
+  "default_branch": "main",
+  "required_status_check": "governance",
+  "required_pull_request_reviews": 1,
+  "dismiss_stale_reviews": true,
+  "require_code_owner_review": true,
+  "require_conversation_resolution": true,
+  "require_linear_history": true,
+  "allow_force_pushes": false,
+  "allow_deletions": false,
+  "enforce_admins": true,
+  "baseline_reference": "baseline/ai-studio-de7740c",
+  "configuration_status": "PENDING_REMOTE_CONFIGURATION_AND_VERIFICATION",
+  "limitation": "This file declares required hosted controls; it does not configure GitHub. Until verified on the remote, merge and release operations that depend on these protections remain blocked."
+}
+

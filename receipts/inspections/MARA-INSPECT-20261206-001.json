@@ -1,0 +1,43 @@
+{
+  "inspection_id": "MARA-INSPECT-20261206-001",
+  "timestamp_utc": "2026-12-06T13:55:00Z",
+  "commit_sha": "de7740c2ea6699207e8c9bb52514a725a04b5939",
+  "checks": [
+    {"name":"baseline commit equivalence","outcome":"PASS"},
+    {"name":"baseline file SHA-256 inventory","outcome":"PASS","count":23},
+    {"name":"local recovery package","outcome":"PASS"},
+    {"name":"governance executable","outcome":"PASS"},
+    {"name":"TypeScript validation","outcome":"PASS"},
+    {"name":"workflow engine tests","outcome":"PASS","passed":6,"failed":0},
+    {"name":"production build","outcome":"PASS"},
+    {"name":"dependency security audit at high-severity threshold","outcome":"PASS_WITH_LOW_FINDING"},
+    {"name":"independent verification","outcome":"BLOCKED"},
+    {"name":"remote branch protection","outcome":"BLOCKED"}
+  ],
+  "evidence": [
+    "provenance/baseline/de7740c2.manifest.json",
+    "provenance/baseline/RECOVERY.md",
+    "governance/check.mjs",
+    ".github/workflows/governance.yml",
+    "npm run verify"
+  ],
+  "violations": [
+    "npm audit reports low-severity GHSA-g7r4-m6w7-qqqr in esbuild 0.27.7; current Linux production build is not the vulnerable Windows development-server scenario"
+  ],
+  "actions": [
+    "Created protected local baseline tag",
+    "Created verified local baseline archive",
+    "Installed governance doctrine and executable checks",
+    "Added pinned dependency lockfile and portable build configuration",
+    "Corrected esbuild declaration from ^0.25.0 to ^0.27.0 to satisfy Vite 8 peer requirements"
+  ],
+  "blockers": [
+    "Independent verifier has not reviewed this governance change",
+    "GitHub branch and tag protections are not configured or verified",
+    "Baseline recovery archive currently exists only in the local cloud workspace",
+    "Production deployment sequence has not begun and has no SXV8 release authorization"
+  ],
+  "operator_acknowledgment_required": true,
+  "disposition": "BLOCKED"
+}
+
