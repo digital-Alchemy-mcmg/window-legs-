@@ -5,6 +5,8 @@
   "reference": "baseline/ai-studio-de7740c",
   "archive": {
     "local_path": "/workspace/baselines/window-legs-de7740c2ea6699207e8c9bb52514a725a04b5939.tar.gz",
+    "repository_path": "provenance/baseline/archive/window-legs-de7740c2-baseline.tar.gz",
+    "storage": "private GitHub repository object, pinned by archive/mara-baseline-de7740c",
     "sha256": "341c551ed3d08ceffab8ca796863796d6a6fb68d83036164310d315c96a940a8"
   },
   "files": {

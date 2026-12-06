@@ -44,6 +44,16 @@ for (const [path, expected] of Object.entries(baseline.files)) {
   }
 }
 
+const archivePath = join(root, baseline.archive.repository_path);
+if (!existsSync(archivePath)) {
+  fail('BASELINE_RECOVERY', `missing durable archive ${baseline.archive.repository_path}`);
+} else {
+  const archiveHash = sha256(readFileSync(archivePath));
+  if (archiveHash !== baseline.archive.sha256) {
+    fail('BASELINE_RECOVERY', `archive hash mismatch: expected ${baseline.archive.sha256}, got ${archiveHash}`);
+  }
+}
+
 const required = [
   'src', 'modules', 'contracts', 'tests', 'governance', 'provenance', 'receipts', 'deployment',
   '.github/workflows', 'AGENTS.md', 'governance/MARA-GOV-001.md',
