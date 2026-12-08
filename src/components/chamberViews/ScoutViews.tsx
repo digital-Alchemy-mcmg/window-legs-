@@ -1,7 +1,10 @@
 import {
+  A3ServerStatus,
   AdmittedPosting,
   ChamberId,
   ChamberRuntime,
+  EntryMode,
+  ManualJobIngressDraft,
   ScoutSearchCriteria,
 } from '../../types/mara';
 import {
@@ -13,21 +16,48 @@ import {
 interface ScoutViewsProps {
   chamberId: ChamberId;
   runtime: ChamberRuntime;
+  entryMode: EntryMode;
   isBypassed: boolean;
+  isModuleConnected: boolean;
   admittedPosting: AdmittedPosting | null;
   scoutCriteria: ScoutSearchCriteria;
+  manualJobIngressDraft: ManualJobIngressDraft;
+  a3ServerStatus: A3ServerStatus | null;
   onUpdateScoutCriteria: (patch: Partial<ScoutSearchCriteria>) => void;
+  onUpdateManualJobIngressDraft: (patch: Partial<ManualJobIngressDraft>) => void;
 }
 
 export function ScoutViews({
   chamberId,
   runtime,
+  entryMode,
   isBypassed,
+  isModuleConnected,
   admittedPosting,
   scoutCriteria,
+  manualJobIngressDraft,
+  a3ServerStatus,
   onUpdateScoutCriteria,
+  onUpdateManualJobIngressDraft,
 }: ScoutViewsProps) {
   if (isBypassed) {
+    if (entryMode === 'scout' && (chamberId === 'A1' || chamberId === 'A2')) {
+      return (
+        <div className="rounded-lg border border-slate-300 bg-white p-6 text-[15px] text-slate-800 shadow-xs">
+          <p className="font-semibold text-slate-950">
+            Disconnected — Replaced by Manual Job Ingress
+          </p>
+          <p className="mt-1.5 leading-relaxed">
+            {chamberId} is bypassed in Manual Job Ingress mode. Open{' '}
+            <span className="font-mono font-semibold text-slate-950">
+              A3 Evidence processing
+            </span>{' '}
+            to submit raw posting text directly without forging an A1 Disk or A2 retrieval receipt.
+          </p>
+        </div>
+      );
+    }
+
     return (
       <div className="rounded-lg border border-slate-300 bg-white p-6 text-[15px] text-slate-800 shadow-xs">
         <p className="font-semibold text-slate-950">Bypassed — operator supplied job</p>
@@ -40,7 +70,7 @@ export function ScoutViews({
           ) : (
             'An operator-supplied posting was admitted directly to MARA B1.'
           )}{' '}
-          Switch to &ldquo;Start with Scout&rdquo; in the top bar to open a blank Scout session.
+          Switch to &ldquo;Start with Scout&rdquo; in the top bar to open Manual Job Ingress at A3.
         </p>
       </div>
     );
@@ -374,6 +404,196 @@ export function ScoutViews({
     );
   }
 
+  if (chamberId === 'A3') {
+    if (runtime.status === 'running') {
+      return <RunningModuleProgressCard runtime={runtime} />;
+    }
+
+    const isEditable =
+      runtime.status === 'ready' ||
+      runtime.status === 'waiting' ||
+      runtime.status === 'hung';
+
+    if (isEditable) {
+      return (
+        <div className="space-y-4">
+          <ModuleRuntimeStatusNotices runtime={runtime} />
+
+          {!a3ServerStatus && (
+            <div className="rounded-md border border-slate-300 bg-white px-4 py-3 text-[13px] font-medium text-slate-700">
+              Checking A3 Python bridge and source SHA-256 integrity (/api/chambers/a3/status)...
+            </div>
+          )}
+
+          {a3ServerStatus && !a3ServerStatus.ok && (
+            <div
+              role="alert"
+              className="rounded-md border border-red-300 bg-red-50 px-4 py-3 text-[13px] font-medium text-red-950"
+            >
+              A3 Python bridge verification failed (Python runtime or source SHA-256 check failed). A3 Start remains disabled.
+            </div>
+          )}
+
+          <div className="rounded-lg border border-slate-300 bg-white p-5 shadow-xs">
+            <div className="border-b border-slate-200 pb-3">
+              <h3 className="text-base font-semibold text-slate-950">
+                Manual Job Ingress
+              </h3>
+              <p className="mt-0.5 text-[13px] text-slate-700">
+                Paste verbatim job posting text (<span className="font-mono">OPERATOR_SUPPLIED_TEXT</span>). A1 Search setup and A2 Runner dispatch are bypassed (<span className="font-mono">disk_id=null</span>, <span className="font-mono">dispatch_id=null</span>). Omitted optional fields remain literal <span className="font-mono">null</span>.
+              </p>
+            </div>
+
+            <div className="mt-4 space-y-4">
+              <div>
+                <label
+                  htmlFor="a3-raw-posting"
+                  className="block text-[13px] font-semibold text-slate-800"
+                >
+                  raw_posting <span className="text-red-800">*</span>
+                </label>
+                <textarea
+                  id="a3-raw-posting"
+                  rows={6}
+                  value={manualJobIngressDraft.rawPosting}
+                  onChange={(e) =>
+                    onUpdateManualJobIngressDraft({ rawPosting: e.target.value })
+                  }
+                  placeholder="Paste verbatim job posting text..."
+                  className="mt-1.5 w-full rounded-md border border-slate-400 bg-white px-3 py-2 font-mono text-[13px] text-slate-950 placeholder:text-slate-500 focus:border-blue-900 focus:outline-none focus:ring-1 focus:ring-blue-900"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                <div>
+                  <label
+                    htmlFor="a3-company"
+                    className="block text-[13px] font-semibold text-slate-800"
+                  >
+                    company (optional)
+                  </label>
+                  <input
+                    id="a3-company"
+                    type="text"
+                    value={manualJobIngressDraft.company}
+                    onChange={(e) =>
+                      onUpdateManualJobIngressDraft({ company: e.target.value })
+                    }
+                    placeholder="null when omitted"
+                    className="mt-1.5 w-full rounded-md border border-slate-400 bg-white px-3 py-2 text-[13px] text-slate-950 placeholder:text-slate-500 focus:border-blue-900 focus:outline-none focus:ring-1 focus:ring-blue-900"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="a3-title"
+                    className="block text-[13px] font-semibold text-slate-800"
+                  >
+                    title (optional)
+                  </label>
+                  <input
+                    id="a3-title"
+                    type="text"
+                    value={manualJobIngressDraft.title}
+                    onChange={(e) =>
+                      onUpdateManualJobIngressDraft({ title: e.target.value })
+                    }
+                    placeholder="null when omitted"
+                    className="mt-1.5 w-full rounded-md border border-slate-400 bg-white px-3 py-2 text-[13px] text-slate-950 placeholder:text-slate-500 focus:border-blue-900 focus:outline-none focus:ring-1 focus:ring-blue-900"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="a3-location"
+                    className="block text-[13px] font-semibold text-slate-800"
+                  >
+                    location (optional)
+                  </label>
+                  <input
+                    id="a3-location"
+                    type="text"
+                    value={manualJobIngressDraft.location}
+                    onChange={(e) =>
+                      onUpdateManualJobIngressDraft({ location: e.target.value })
+                    }
+                    placeholder="null when omitted"
+                    className="mt-1.5 w-full rounded-md border border-slate-400 bg-white px-3 py-2 text-[13px] text-slate-950 placeholder:text-slate-500 focus:border-blue-900 focus:outline-none focus:ring-1 focus:ring-blue-900"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="a3-pay"
+                    className="block text-[13px] font-semibold text-slate-800"
+                  >
+                    pay (optional)
+                  </label>
+                  <input
+                    id="a3-pay"
+                    type="text"
+                    value={manualJobIngressDraft.pay}
+                    onChange={(e) =>
+                      onUpdateManualJobIngressDraft({ pay: e.target.value })
+                    }
+                    placeholder="null when omitted"
+                    className="mt-1.5 w-full rounded-md border border-slate-400 bg-white px-3 py-2 text-[13px] text-slate-950 placeholder:text-slate-500 focus:border-blue-900 focus:outline-none focus:ring-1 focus:ring-blue-900"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="a3-source-url"
+                    className="block text-[13px] font-semibold text-slate-800"
+                  >
+                    source_url (optional)
+                  </label>
+                  <input
+                    id="a3-source-url"
+                    type="text"
+                    value={manualJobIngressDraft.sourceUrl}
+                    onChange={(e) =>
+                      onUpdateManualJobIngressDraft({ sourceUrl: e.target.value })
+                    }
+                    placeholder="null when omitted"
+                    className="mt-1.5 w-full rounded-md border border-slate-400 bg-white px-3 py-2 font-mono text-[13px] text-slate-950 placeholder:text-slate-500 focus:border-blue-900 focus:outline-none focus:ring-1 focus:ring-blue-900"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="a3-run-id"
+                    className="block text-[13px] font-semibold text-slate-800"
+                  >
+                    run_id (optional)
+                  </label>
+                  <input
+                    id="a3-run-id"
+                    type="text"
+                    value={manualJobIngressDraft.runId}
+                    onChange={(e) =>
+                      onUpdateManualJobIngressDraft({ runId: e.target.value })
+                    }
+                    placeholder="auto-generated when omitted"
+                    className="mt-1.5 w-full rounded-md border border-slate-400 bg-white px-3 py-2 font-mono text-[13px] text-slate-950 placeholder:text-slate-500 focus:border-blue-900 focus:outline-none focus:ring-1 focus:ring-blue-900"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <ModuleOutputRenderer
+        runtime={runtime}
+        emptyTitle="No A3 Evidence Processing output returned"
+        emptyDescription="A3 requires Mara/A/a3/a3_evidence_processor.py via /api/chambers/a3/manual-submit."
+      />
+    );
+  }
+
   if (runtime.status === 'running') {
     return <RunningModuleProgressCard runtime={runtime} />;
   }
@@ -390,13 +610,14 @@ export function ScoutViews({
           <p className="text-[15px] font-semibold text-slate-950">
             {runtime.status === 'hung'
               ? `${chamberId} runner stalled — awaiting Retry`
+              : !isModuleConnected
+              ? `${chamberId} — Not connected`
               : `${chamberId} has not run yet`}
           </p>
           <p className="mt-1.5 text-sm text-slate-700">
-            {chamberId === 'A2' && 'Click Start to dispatch the Scout runner against approved A1 search bounds.'}
-            {chamberId === 'A3' && 'Click Start to normalize returned captures and build the candidate shortlist.'}
-            {chamberId === 'A4' && 'Click Start to hash-lock and verify provenance on the selected posting snapshot.'}
-            {chamberId === 'A5' && 'Click Start to prepare the disposition handoff package for MARA B1.'}
+            {!isModuleConnected
+              ? `No computational module is connected for ${chamberId} yet. Start remains disabled.`
+              : `${chamberId} awaiting execution.`}
           </p>
         </div>
       </div>

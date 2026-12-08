@@ -7,10 +7,12 @@ import {
   getFlowSummary,
 } from '../engine/workflowEngine';
 import {
+  A3ServerStatus,
   ChamberId,
   ChamberModuleRegistry,
   FlowId,
   InspectionTab,
+  ManualJobIngressDraft,
   PostingIntakeDraft,
   ScoutSearchCriteria,
   WorkflowState,
@@ -36,6 +38,8 @@ interface FlowAccordionProps {
   onUpdatePostingDraft: (patch: Partial<PostingIntakeDraft>) => void;
   onAdmitPosting: () => void;
   onUpdateScoutCriteria: (patch: Partial<ScoutSearchCriteria>) => void;
+  onUpdateManualJobIngressDraft: (patch: Partial<ManualJobIngressDraft>) => void;
+  onA3StatusLoaded: (status: A3ServerStatus) => void;
 }
 
 export function FlowAccordion({
@@ -56,6 +60,8 @@ export function FlowAccordion({
   onUpdatePostingDraft,
   onAdmitPosting,
   onUpdateScoutCriteria,
+  onUpdateManualJobIngressDraft,
+  onA3StatusLoaded,
 }: FlowAccordionProps) {
   return (
     <div className="space-y-4">
@@ -147,8 +153,9 @@ export function FlowAccordion({
                 const def = CHAMBER_DEFINITIONS[chamberId];
                 const runtime = state.chambers[chamberId];
                 const isSelected = selectedChamber === chamberId;
-                const statusLabel = getChamberStatusText(state, chamberId);
-                const startAllowed = canStartChamber(state, chamberId);
+                const chamberAdapter = getChamberModuleAdapter(moduleRegistry, chamberId);
+                const statusLabel = getChamberStatusText(state, chamberId, chamberAdapter);
+                const startAllowed = canStartChamber(state, chamberId, { adapter: chamberAdapter });
 
                 return (
                   <button
@@ -203,6 +210,8 @@ export function FlowAccordion({
               onUpdatePostingDraft={onUpdatePostingDraft}
               onAdmitPosting={onAdmitPosting}
               onUpdateScoutCriteria={onUpdateScoutCriteria}
+              onUpdateManualJobIngressDraft={onUpdateManualJobIngressDraft}
+              onA3StatusLoaded={onA3StatusLoaded}
             />
           </section>
         );

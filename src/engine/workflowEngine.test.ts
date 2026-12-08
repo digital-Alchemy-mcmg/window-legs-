@@ -19,14 +19,15 @@ import {
   recordChamberExecutionEvent,
   restartLeg,
   retryChamberWithReason,
+  setA3ServerStatus,
   setVoyantUrl,
   submitDisapproveReason,
   updateChamberProgress,
   updateDisapproveDraft,
+  updateManualJobIngressDraft,
   updatePostingDraft,
-  updateScoutCriteria,
 } from './workflowEngine.ts';
-import { buildChamberInputSubmission } from './moduleRegistry.ts';
+import { DEFAULT_MODULE_REGISTRY, buildChamberInputSubmission } from './moduleRegistry.ts';
 import { DEMO_VOYANT_URL, SYNTHETIC_POSTING } from '../data/syntheticWorkflow.ts';
 
 function runAndComplete(
@@ -189,50 +190,64 @@ test('hung run enables Retry and failed check-in preserves result for retry Appr
   assert.equal(state.selectedChamberByFlow.B, 'B2');
 });
 
-test('Start with Scout opens blank criteria, requires criteria to enable A1 Start, and progresses A1..A5 into B1', () => {
+test('Start with Scout cauterizes A1/A2, opens blank A3 Manual Job Ingress, and advances approved A3 to unconnected A4', () => {
   let state = createInitialState('scout');
   assert.equal(state.expandedFlow, 'A');
-  assert.equal(state.selectedChamberByFlow.A, 'A1');
-  assert.equal(state.scoutCriteria.socCode, '');
-  assert.equal(state.scoutCriteria.naicsCode, '');
-  assert.equal(state.scoutCriteria.zipCode, '');
-  assert.equal(state.scoutCriteria.socAlternative, '');
-  assert.equal(state.scoutCriteria.naicsAlternative, '');
-  assert.equal(state.scoutCriteria.maxMiles, '20');
-  assert.equal(state.scoutCriteria.minRun, '5');
-  assert.equal(state.scoutCriteria.maxRun, '15');
-  assert.equal(getChamberStatusText(state, 'A1'), 'Awaiting search criteria');
-  assert.equal(canStartChamber(state, 'A1'), false);
+  assert.equal(state.selectedChamberByFlow.A, 'A3');
+  assert.equal(state.chambers.A1.status, 'bypassed');
+  assert.equal(state.chambers.A2.status, 'bypassed');
+  assert.equal(getChamberStatusText(state, 'A1'), 'Disconnected — Replaced by Manual Job Ingress');
+  assert.equal(getChamberStatusText(state, 'A2'), 'Disconnected — Replaced by Manual Job Ingress');
+  assert.equal(canStartChamber(state, 'A1', { adapter: null }), false);
+  assert.equal(canStartChamber(state, 'A2', { adapter: null }), false);
+  assert.equal(state.manualJobIngressDraft.rawPosting, '');
+  assert.equal(canStartChamber(state, 'A3', { adapter: DEFAULT_MODULE_REGISTRY.A3 }), false);
 
-  state = updateScoutCriteria(state, {
-    socCode: '43-9021',
-    naicsCode: '518210',
-    zipCode: '48393',
+  state = setA3ServerStatus(state, {
+    ok: true,
+    modulePresent: true,
+    pythonExecutable: '/usr/bin/python3',
+    pythonVersion: 'Python 3.11.2',
+    declaredRuntime: 'Python 3.12.x standard library',
+    defaultScoutNamespaceUuidAvailable: true,
+    defaultScoutNamespaceUuid: '6ba7b810-9dad-11d1-80b4-00c04fd430c8',
+    sourceIntegrity: {
+      a3ScriptSha256: '31f425394060cd7ed4731c56729efbbebd31a1057fe33ca8dba6ae5eb580f503',
+      a3ScriptMatched: true,
+      commonScriptSha256: '3a48436ba0197d8a159b3d4ba9e2cc53b4d869cf527dd030c954f39a9fee1939',
+      commonScriptMatched: true,
+    },
+    upstreamChambers: {
+      A1: 'Disconnected (Manual Ingress)',
+      A2: 'Disconnected (Manual Ingress)',
+    },
+    downstreamChamber: {
+      A4: 'Not connected',
+    },
   });
-  assert.equal(getChamberStatusText(state, 'A1'), 'Ready to start');
-  assert.equal(canStartChamber(state, 'A1'), true);
+  assert.equal(getChamberStatusText(state, 'A3'), 'Awaiting manual job posting');
+  assert.equal(canStartChamber(state, 'A3', { adapter: DEFAULT_MODULE_REGISTRY.A3 }), false);
 
-  for (const id of ['A1', 'A2', 'A3', 'A4', 'A5'] as const) {
-    state = approveChamber(runAndComplete(state, id), id);
-  }
-  assert.equal(state.expandedFlow, 'B');
-  assert.equal(state.selectedChamberByFlow.B, 'B1');
-  assert.equal(state.chambers.B1.status, 'ready');
-  assert.equal(getChamberStatusText(state, 'B1'), 'Awaiting corpus check');
+  // Whitespace-only raw_posting keeps Start disabled
+  state = updateManualJobIngressDraft(state, { rawPosting: '   \n\t ' });
+  assert.equal(canStartChamber(state, 'A3', { adapter: DEFAULT_MODULE_REGISTRY.A3 }), false);
 
-  state = setVoyantUrl(state, DEMO_VOYANT_URL);
-  state = applyVoyantProbeResult(state, {
-    reachable: true,
-    corpusLabel: 'test-corpus',
-    documentCount: 18,
-  });
-  state = approveChamber(runAndComplete(state, 'B1'), 'B1');
-  assert.equal(state.selectedChamberByFlow.B, 'B2');
+  state = updateManualJobIngressDraft(state, { rawPosting: 'Senior Engineer - Civic Grid' });
+  assert.equal(getChamberStatusText(state, 'A3'), 'Ready to start');
+  assert.equal(canStartChamber(state, 'A3', { adapter: DEFAULT_MODULE_REGISTRY.A3 }), true);
 
-  state = restartLeg(state, 'B');
-  assert.equal(state.selectedChamberByFlow.B, 'B1');
-  assert.equal(state.chambers.B1.status, 'ready');
-  assert.equal(state.chambers.B2.status, 'waiting');
+  state = approveChamber(runAndComplete(state, 'A3'), 'A3');
+  assert.equal(state.expandedFlow, 'A');
+  assert.equal(state.selectedChamberByFlow.A, 'A4');
+  assert.equal(getChamberStatusText(state, 'A4', null), 'Not connected');
+  assert.equal(canStartChamber(state, 'A4', { adapter: null }), false);
+
+  // Restarting Flow A keeps A1/A2 bypassed and resets to A3
+  state = restartLeg(state, 'A');
+  assert.equal(state.chambers.A1.status, 'bypassed');
+  assert.equal(state.chambers.A2.status, 'bypassed');
+  assert.equal(state.selectedChamberByFlow.A, 'A3');
+  assert.equal(state.chambers.A3.status, 'ready');
 });
 
 test('universal module lifecycle tracks events, module-supplied progress, verification blockers, retry attempt history, and shared check-in', () => {
@@ -356,51 +371,49 @@ test('universal module lifecycle tracks events, module-supplied progress, verifi
   assert.equal(liveState.chambers.B2.status, 'ready');
 });
 
-test('A1 Tab 03 submission validates bounds and A2 flags missing run_id contract discrepancy on Certified A1 Disk', () => {
+test('A3 submission preserves verbatim raw_posting, carries null omitted fields, reuses prior_a3_ref on Retry, and keeps A4-C5 disabled', () => {
   let state = createInitialState('scout');
-  const emptySub = buildChamberInputSubmission(state, 'A1');
-  assert.equal(emptySub.validationResults.find((v) => v.field === 'requiredCodes')?.valid, false);
-
-  state = updateScoutCriteria(state, {
-    socCode: '43-9021',
-    naicsCode: '518210',
-    zipCode: '48393',
-    maxRun: '26',
-  });
-  const badBoundsSub = buildChamberInputSubmission(state, 'A1');
-  assert.equal(badBoundsSub.validationResults.find((v) => v.field === 'bounds')?.valid, false);
-
-  state = updateScoutCriteria(state, { maxRun: '15' });
-  const okSub = buildChamberInputSubmission(state, 'A1');
-  assert.equal(okSub.validationResults.every((v) => v.valid), true);
-
-  state = beginChamberRun(state, 'A1', {
-    moduleMeta: {
-      moduleId: 'a1.a1_scout_compile',
-      moduleName: 'MARA A1 Search-Scope Compiler (Python)',
-      moduleVersion: 'CERTIFIED_A1_STANDALONE_v1',
-      executionMode: 'live_module',
+  state = setA3ServerStatus(state, {
+    ok: true,
+    modulePresent: true,
+    pythonExecutable: '/usr/bin/python3',
+    pythonVersion: 'Python 3.11.2',
+    declaredRuntime: 'Python 3.12.x standard library',
+    defaultScoutNamespaceUuidAvailable: true,
+    defaultScoutNamespaceUuid: '6ba7b810-9dad-11d1-80b4-00c04fd430c8',
+    sourceIntegrity: {
+      a3ScriptSha256: '31f425394060cd7ed4731c56729efbbebd31a1057fe33ca8dba6ae5eb580f503',
+      a3ScriptMatched: true,
+      commonScriptSha256: '3a48436ba0197d8a159b3d4ba9e2cc53b4d869cf527dd030c954f39a9fee1939',
+      commonScriptMatched: true,
     },
-    submission: okSub,
-  });
-  state = completeChamberRun(state, 'A1', {
-    runId: state.chambers.A1.activeRunId!,
-    result: {
-      artifactId: 'DISK-RUN1',
-      artifactVersion: 'CERTIFIED_A1_STANDALONE_v1',
-      schemaOrFormat: 'CERTIFIED_A1_STANDALONE_v1',
-      payload: {
-        disk_id: 'DISK-RUN1',
-        certification: 'CERTIFIED_A1_STANDALONE_v1',
-        candidate_blind: true,
-        disk_sha256: 'abc123',
-      },
+    upstreamChambers: {
+      A1: 'Disconnected (Manual Ingress)',
+      A2: 'Disconnected (Manual Ingress)',
+    },
+    downstreamChamber: {
+      A4: 'Not connected',
     },
   });
-  state = approveChamber(state, 'A1');
 
-  const a2Sub = buildChamberInputSubmission(state, 'A2');
-  const runIdDiscrepancy = a2Sub.validationResults.find((v) => v.field === 'a2_handoff.run_id');
-  assert.ok(runIdDiscrepancy);
-  assert.equal(runIdDiscrepancy.valid, false);
+  const verbatimText = '  Line 1 preserved  \nLine 2 preserved  ';
+  state = updateManualJobIngressDraft(state, { rawPosting: verbatimText });
+
+  const sub1 = buildChamberInputSubmission(state, 'A3', { adapter: DEFAULT_MODULE_REGISTRY.A3 });
+  const payload1 = sub1.payload as Record<string, unknown>;
+  assert.equal(payload1.raw_posting, verbatimText);
+  assert.equal(payload1.company, null);
+  assert.equal(payload1.title, null);
+  assert.equal(payload1.location, null);
+  assert.equal(payload1.pay, null);
+  assert.equal(payload1.source_url, null);
+  assert.equal(
+    sub1.validationResults.some((v) => v.message.includes('A1 Disk & A2 Retrieval Bypassed (null — not forged)')),
+    true
+  );
+
+  // Verify A4-C5 have Start disabled when unconnected
+  for (const id of ['A4', 'A5', 'B1', 'B2', 'B3', 'B4', 'B5', 'C1', 'C2', 'C3', 'C4', 'C5'] as const) {
+    assert.equal(canStartChamber(state, id, { adapter: null }), false);
+  }
 });

@@ -40,9 +40,10 @@ export const CHAMBER_DEFINITIONS: Record<ChamberId, ChamberDefinition> = {
     id: 'A3',
     flow: 'A',
     name: 'Evidence processing',
-    shortQuestion: 'Do the normalized postings and relevance triage justify advancing the shortlisted candidate role?',
-    inputLabel: 'Raw posting bundle',
-    outputLabel: 'Normalized candidate shortlist',
+    shortQuestion:
+      'Is the verbatim operator-supplied posting preserved with verified SHA-256, UUIDv5 identity, 30-day UTC sidecar, and null A1/A2 lineage before advancing to A4?',
+    inputLabel: 'Manual job posting (OPERATOR_SUPPLIED_TEXT)',
+    outputLabel: 'A3 Evidence Receipt, 30-day UTC Sidecar & Traveling Envelope',
   },
   A4: {
     id: 'A4',

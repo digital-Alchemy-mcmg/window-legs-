@@ -7,7 +7,9 @@ import {
   resolveExecutionMode,
 } from '../../engine/moduleRegistry';
 import { ALL_CHAMBER_IDS, getChamberStatusText } from '../../engine/workflowEngine';
+import { A3ManualSuccessResponse } from '../../modules/a3ModuleAdapter';
 import {
+  A3ServerStatus,
   ChamberExecutionMode,
   ChamberId,
   ChamberModuleAdapter,
@@ -37,6 +39,7 @@ interface SecondaryTabViewsProps {
   runtime: ChamberRuntime;
   tab: Exclude<InspectionTab, 'work'>;
   adapter: ChamberModuleAdapter | null;
+  onA3StatusLoaded?: (status: A3ServerStatus) => void;
 }
 
 function formatExecutionMode(mode: ChamberExecutionMode): string {
@@ -73,9 +76,11 @@ export function SecondaryTabViews({
   runtime,
   tab,
   adapter,
+  onA3StatusLoaded,
 }: SecondaryTabViewsProps) {
   const [copied, setCopied] = useState(false);
   const [a1ServerStatus, setA1ServerStatus] = useState<A1ServerStatus | null>(null);
+  const [liveA3Status, setLiveA3Status] = useState<A3ServerStatus | null>(state.a3ServerStatus);
 
   useEffect(() => {
     if (chamberId !== 'A1' || tab !== 'dependencies') return;
@@ -94,6 +99,25 @@ export function SecondaryTabViews({
       active = false;
     };
   }, [chamberId, tab]);
+
+  useEffect(() => {
+    if (chamberId !== 'A3' || tab !== 'dependencies') return;
+    let active = true;
+    fetch('/api/chambers/a3/status')
+      .then((res) => (res.ok ? (res.json() as Promise<A3ServerStatus>) : null))
+      .then((data) => {
+        if (active && data) {
+          setLiveA3Status(data);
+          onA3StatusLoaded?.(data);
+        }
+      })
+      .catch(() => {
+        // Leave existing status if live probe fails
+      });
+    return () => {
+      active = false;
+    };
+  }, [chamberId, tab, onA3StatusLoaded]);
 
   const def = CHAMBER_DEFINITIONS[chamberId];
   const statusText = getChamberStatusText(state, chamberId);
@@ -149,6 +173,40 @@ export function SecondaryTabViews({
             </div>
           </dl>
         </div>
+
+        {chamberId === 'A3' && (() => {
+          const a3Payload = (runtime.egress?.payload ?? null) as A3ManualSuccessResponse | null;
+          return (
+            <div className="rounded-lg border border-slate-300 bg-white p-5 shadow-xs">
+              <h4 className="text-sm font-semibold text-slate-950">
+                Manual Job Ingress Lineages &amp; Digests
+              </h4>
+              <p className="mt-1 text-[13px] font-medium text-slate-800">
+                A1 Disk &amp; A2 Retrieval Bypassed (null — not forged)
+              </p>
+              <dl className="mt-3 space-y-2 text-[13px]">
+                <div className="flex justify-between gap-4 border-b border-slate-200 pb-1.5">
+                  <dt className="font-medium text-slate-700">Ingress mode</dt>
+                  <dd className="font-mono font-semibold text-slate-950">
+                    {a3Payload?.a3_result?.ingress_mode ?? 'OPERATOR_SUPPLIED_TEXT'}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-4 border-b border-slate-200 pb-1.5">
+                  <dt className="font-medium text-slate-700">raw_posting_sha256</dt>
+                  <dd className="font-mono text-slate-950">
+                    {a3Payload?.intake?.raw_posting_sha256 ?? 'Pending execution'}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <dt className="font-medium text-slate-700">intake_sha256</dt>
+                  <dd className="font-mono text-slate-950">
+                    {a3Payload?.intake?.intake_sha256 ?? 'Pending execution'}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+          );
+        })()}
 
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <div className="rounded-lg border border-slate-300 bg-white p-5 shadow-xs">
@@ -333,6 +391,37 @@ export function SecondaryTabViews({
           </dl>
         </div>
 
+        {chamberId === 'A3' && (() => {
+          const a3Payload = (runtime.egress?.payload ?? null) as A3ManualSuccessResponse | null;
+          return (
+            <div className="rounded-lg border border-slate-300 bg-white p-5 shadow-xs">
+              <h4 className="text-sm font-semibold text-slate-950">
+                Python A3 Execution Identifiers
+              </h4>
+              <dl className="mt-3 space-y-2 text-[13px]">
+                <div className="flex justify-between gap-4 border-b border-slate-200 pb-1.5">
+                  <dt className="font-medium text-slate-700">operation_id</dt>
+                  <dd className="font-mono text-slate-950">
+                    {a3Payload?.a3_result?.operation_id ?? 'Unavailable'}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-4 border-b border-slate-200 pb-1.5">
+                  <dt className="font-medium text-slate-700">receipt_id</dt>
+                  <dd className="font-mono text-slate-950">
+                    {a3Payload?.a3_result?.a3_receipt?.receipt_id ?? 'Unavailable'}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-4">
+                  <dt className="font-medium text-slate-700">first_commit_utc</dt>
+                  <dd className="font-mono text-slate-950">
+                    {a3Payload?.a3_result?.a3_receipt?.first_commit_utc ?? 'Unavailable'}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+          );
+        })()}
+
         {(runtime.lastError || runtime.status === 'hung' || p.warnings.length > 0) && (
           <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-[13px] text-amber-950">
             <div className="font-semibold">Errors, warnings &amp; stalled state</div>
@@ -425,7 +514,7 @@ export function SecondaryTabViews({
       egress?.stagingStatus === 'checked_in_shared'
         ? 'Approved & checked into shared library'
         : egress?.stagingStatus === 'staged_local'
-        ? 'Staged downstairs in local inspection workspace (unapproved)'
+        ? 'Staged downstairs (not approved)'
         : 'None — no output staged';
 
     return (
@@ -506,6 +595,32 @@ export function SecondaryTabViews({
             </p>
           )}
         </div>
+
+        {chamberId === 'A3' && hasPayload && (() => {
+          const a3Payload = egress!.payload as A3ManualSuccessResponse;
+          return (
+            <div className="grid grid-cols-1 gap-4">
+              <div className="rounded-lg border border-slate-300 bg-white p-5 shadow-xs">
+                <h4 className="text-sm font-semibold text-slate-950">a3_result JSON</h4>
+                <pre className="mt-2.5 max-h-64 overflow-auto rounded-md border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-900">
+                  {formatRawPayload(a3Payload.a3_result)}
+                </pre>
+              </div>
+              <div className="rounded-lg border border-slate-300 bg-white p-5 shadow-xs">
+                <h4 className="text-sm font-semibold text-slate-950">sidecar JSON</h4>
+                <pre className="mt-2.5 max-h-64 overflow-auto rounded-md border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-900">
+                  {formatRawPayload(a3Payload.sidecar)}
+                </pre>
+              </div>
+              <div className="rounded-lg border border-slate-300 bg-white p-5 shadow-xs">
+                <h4 className="text-sm font-semibold text-slate-950">envelope JSON</h4>
+                <pre className="mt-2.5 max-h-64 overflow-auto rounded-md border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-900">
+                  {formatRawPayload(a3Payload.envelope)}
+                </pre>
+              </div>
+            </div>
+          );
+        })()}
 
         <div className="rounded-lg border border-slate-300 bg-white p-5 shadow-xs">
           <h4 className="text-sm font-semibold text-slate-950">Raw structured-data inspection</h4>
@@ -634,7 +749,12 @@ export function SecondaryTabViews({
   }
 
   if (tab === 'dependencies') {
-    const baseDeps = buildChamberDependencies(state, chamberId, adapter);
+    const effectiveA3Status = liveA3Status ?? state.a3ServerStatus;
+    const stateForDeps =
+      chamberId === 'A3' && effectiveA3Status
+        ? { ...state, a3ServerStatus: effectiveA3Status }
+        : state;
+    const baseDeps = buildChamberDependencies(stateForDeps, chamberId, adapter);
     const deps =
       chamberId === 'A1' && a1ServerStatus
         ? baseDeps.map((dep) => {
@@ -721,6 +841,42 @@ export function SecondaryTabViews({
 
     return (
       <div className="space-y-4">
+        {chamberId === 'A3' && effectiveA3Status && (
+          <div className="rounded-lg border border-slate-300 bg-white p-5 shadow-xs">
+            <h4 className="text-sm font-semibold text-slate-950">
+              Live A3 Bridge Status (GET /api/chambers/a3/status)
+            </h4>
+            <dl className="mt-3 space-y-2 text-[13px]">
+              <div className="flex justify-between gap-4 border-b border-slate-200 pb-1.5">
+                <dt className="font-medium text-slate-700">a3_evidence_processor.py SHA-256</dt>
+                <dd className="font-mono text-slate-950">
+                  {effectiveA3Status.sourceIntegrity.a3ScriptSha256 ?? 'Missing'} (
+                  {effectiveA3Status.sourceIntegrity.a3ScriptMatched ? 'Matched' : 'Mismatch'})
+                </dd>
+              </div>
+              <div className="flex justify-between gap-4 border-b border-slate-200 pb-1.5">
+                <dt className="font-medium text-slate-700">common.py SHA-256</dt>
+                <dd className="font-mono text-slate-950">
+                  {effectiveA3Status.sourceIntegrity.commonScriptSha256 ?? 'Missing'} (
+                  {effectiveA3Status.sourceIntegrity.commonScriptMatched ? 'Matched' : 'Mismatch'})
+                </dd>
+              </div>
+              <div className="flex justify-between gap-4 border-b border-slate-200 pb-1.5">
+                <dt className="font-medium text-slate-700">A1 / A2</dt>
+                <dd className="font-mono text-slate-950">
+                  {effectiveA3Status.upstreamChambers.A1} / {effectiveA3Status.upstreamChambers.A2}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-4">
+                <dt className="font-medium text-slate-700">A4</dt>
+                <dd className="font-mono text-slate-950">
+                  {effectiveA3Status.downstreamChamber.A4}
+                </dd>
+              </div>
+            </dl>
+          </div>
+        )}
+
         <div className="rounded-lg border border-slate-300 bg-white p-5 shadow-xs space-y-5">
           <h3 className="text-[15px] font-semibold text-slate-950">Dependencies</h3>
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
@@ -863,7 +1019,12 @@ export function SecondaryTabViews({
                     <td className="px-3 py-2 text-slate-700">
                       {attempt.rejectionReason
                         ? `Rejected: ${attempt.rejectionReason}`
-                        : attempt.error ?? (attempt.artifactId ? `Artifact ${attempt.artifactId}` : '—')}
+                        : attempt.error ??
+                          (attempt.metadata
+                            ? `receipt_id=${String(attempt.metadata.receipt_id ?? attempt.artifactId ?? '—')} · observation_uuid=${String(attempt.metadata.observation_uuid ?? '—')} · first_commit_utc=${String(attempt.metadata.first_commit_utc ?? '—')} · operation_id=${String(attempt.metadata.operation_id ?? '—')}`
+                            : attempt.artifactId
+                            ? `Artifact ${attempt.artifactId}`
+                            : '—')}
                     </td>
                   </tr>
                 ))}

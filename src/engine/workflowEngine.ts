@@ -1,6 +1,7 @@
 import { CHAMBER_DEFINITIONS, FLOW_DEFINITIONS } from '../data/workflowStructure';
 import { buildChamberInputSubmission } from './moduleRegistry';
 import {
+  A3ServerStatus,
   AdmittedPosting,
   ChamberAttemptRecord,
   ChamberEgressSnapshot,
@@ -9,6 +10,7 @@ import {
   ChamberExecutionMode,
   ChamberId,
   ChamberInputSubmission,
+  ChamberModuleAdapter,
   ChamberModuleResult,
   ChamberProcessingSnapshot,
   ChamberProgressInfo,
@@ -19,6 +21,7 @@ import {
   EntryMode,
   FlowId,
   InspectionTab,
+  ManualJobIngressDraft,
   PostingIntakeDraft,
   ScoutSearchCriteria,
   VoyantProbeResult,
@@ -83,7 +86,9 @@ function makeChamberRuntime(id: ChamberId, status: ChamberStatus): ChamberRuntim
 export function createInitialState(entryMode: EntryMode = 'supplied_job'): WorkflowState {
   const chambers = {} as Record<ChamberId, ChamberRuntime>;
   for (const id of ALL_CHAMBER_IDS) {
-    if (entryMode === 'scout' && id === 'A1') {
+    if (entryMode === 'scout' && (id === 'A1' || id === 'A2')) {
+      chambers[id] = makeChamberRuntime(id, 'bypassed');
+    } else if (entryMode === 'scout' && id === 'A3') {
       chambers[id] = makeChamberRuntime(id, 'ready');
     } else if (entryMode === 'supplied_job' && id === 'B1') {
       chambers[id] = makeChamberRuntime(id, 'ready');
@@ -98,7 +103,7 @@ export function createInitialState(entryMode: EntryMode = 'supplied_job'): Workf
     entryMode,
     expandedFlow: isSupplied ? 'B' : 'A',
     selectedChamberByFlow: {
-      A: 'A1',
+      A: 'A3',
       B: 'B1',
       C: 'C1',
     },
@@ -128,6 +133,16 @@ export function createInitialState(entryMode: EntryMode = 'supplied_job'): Workf
       payloadId: 'PAY-RUN1',
       assignedAgentId: '',
     },
+    manualJobIngressDraft: {
+      rawPosting: '',
+      company: '',
+      title: '',
+      location: '',
+      pay: '',
+      sourceUrl: '',
+      runId: '',
+    },
+    a3ServerStatus: null,
     voyant: {
       url: '',
       status: 'unverified',
@@ -139,7 +154,7 @@ export function createInitialState(entryMode: EntryMode = 'supplied_job'): Workf
     isDisapproveOpen: false,
     workbook: {
       connectionStatus: 'disconnected',
-      currentGate: isSupplied ? 'B1' : 'A1',
+      currentGate: isSupplied ? 'B1' : 'A3',
       approvedInputVersion: 'None',
       runnerStatus: 'Idle',
       latestApprovedCheckIn: 'None',
@@ -170,6 +185,14 @@ export function hasScoutCriteria(state: WorkflowState): boolean {
   );
 }
 
+export function hasManualJobIngress(state: WorkflowState): boolean {
+  return state.manualJobIngressDraft.rawPosting.trim().length > 0;
+}
+
+export function isA3BridgeReady(state: WorkflowState): boolean {
+  return Boolean(state.a3ServerStatus?.ok);
+}
+
 export function canAdmitPosting(state: WorkflowState): boolean {
   if (state.entryMode !== 'supplied_job') return false;
   const d = state.postingDraft;
@@ -180,11 +203,24 @@ export function canAdmitPosting(state: WorkflowState): boolean {
   );
 }
 
-export function canStartChamber(state: WorkflowState, chamberId: ChamberId): boolean {
+export function canStartChamber(
+  state: WorkflowState,
+  chamberId: ChamberId,
+  options?: { adapter?: ChamberModuleAdapter | null }
+): boolean {
   const ch = state.chambers[chamberId];
   if (ch.status !== 'ready') return false;
-  if (chamberId === 'A1') {
-    return hasScoutCriteria(state);
+  if (chamberId === 'A1' || chamberId === 'A2') {
+    return false;
+  }
+  if (chamberId === 'A3') {
+    return hasManualJobIngress(state) && isA3BridgeReady(state);
+  }
+  if (options && !options.adapter) {
+    return false;
+  }
+  if ((chamberId === 'A4' || chamberId === 'A5') && !options?.adapter) {
+    return false;
   }
   if (chamberId === 'B1') {
     return state.voyant.status === 'reachable' && isJobAvailableForB1(state);
@@ -297,9 +333,40 @@ export function getStatusLabel(status: ChamberStatus): string {
   }
 }
 
-export function getChamberStatusText(state: WorkflowState, chamberId: ChamberId): string {
+export function getChamberStatusText(
+  state: WorkflowState,
+  chamberId: ChamberId,
+  adapter?: ChamberModuleAdapter | null
+): string {
   const runtime = state.chambers[chamberId];
+  if (runtime.status === 'bypassed') {
+    if (state.entryMode === 'scout' && (chamberId === 'A1' || chamberId === 'A2')) {
+      return 'Disconnected — Replaced by Manual Job Ingress';
+    }
+    return 'Bypassed';
+  }
+  if (
+    adapter === null &&
+    chamberId !== 'A1' &&
+    chamberId !== 'A2' &&
+    chamberId !== 'A3' &&
+    (runtime.status === 'waiting' || runtime.status === 'ready')
+  ) {
+    return 'Not connected';
+  }
   if (runtime.status === 'ready') {
+    if (chamberId === 'A3') {
+      if (!state.a3ServerStatus) {
+        return 'Checking A3 bridge';
+      }
+      if (!state.a3ServerStatus.ok) {
+        return 'A3 bridge verification failed';
+      }
+      if (!hasManualJobIngress(state)) {
+        return 'Awaiting manual job posting';
+      }
+      return 'Ready to start';
+    }
     if (chamberId === 'B1') {
       if (!isJobAvailableForB1(state)) {
         return 'Awaiting posting';
@@ -419,6 +486,29 @@ export function updateScoutCriteria(
       ...state.scoutCriteria,
       ...patch,
     },
+  };
+}
+
+export function updateManualJobIngressDraft(
+  state: WorkflowState,
+  patch: Partial<ManualJobIngressDraft>
+): WorkflowState {
+  return {
+    ...state,
+    manualJobIngressDraft: {
+      ...state.manualJobIngressDraft,
+      ...patch,
+    },
+  };
+}
+
+export function setA3ServerStatus(
+  state: WorkflowState,
+  status: A3ServerStatus | null
+): WorkflowState {
+  return {
+    ...state,
+    a3ServerStatus: status,
   };
 }
 
@@ -1043,6 +1133,7 @@ export function completeChamberRun(
           artifactVersion: egress?.artifactVersion ?? null,
           verificationDisposition: verification?.disposition ?? null,
           error: nextError,
+          metadata: result?.metadata,
         }
       : item
   );
@@ -1185,12 +1276,16 @@ export function restartLeg(
   now: Date = new Date()
 ): WorkflowState {
   const flowDef = FLOW_DEFINITIONS.find((f) => f.id === flowId)!;
-  const firstChamber = flowDef.chambers[0];
+  const firstChamber: ChamberId = flowId === 'A' ? 'A3' : flowDef.chambers[0];
   const timestamp = formatUtcTimestamp(now);
   const updatedChambers = { ...state.chambers };
 
   for (const id of flowDef.chambers) {
-    updatedChambers[id] = makeChamberRuntime(id, id === firstChamber ? 'ready' : 'waiting');
+    if (flowId === 'A' && (id === 'A1' || id === 'A2')) {
+      updatedChambers[id] = makeChamberRuntime(id, 'bypassed');
+    } else {
+      updatedChambers[id] = makeChamberRuntime(id, id === firstChamber ? 'ready' : 'waiting');
+    }
   }
 
   if (flowId === 'A') {
@@ -1387,7 +1482,12 @@ export function approveChamber(
       approvedInputVersion: current.moduleExecuted
         ? `${chamberId} ${version}`
         : `${chamberId} ${version} (no module)`,
-      runnerStatus: nextChamberId ? `Idle — ${nextChamberId} ready` : 'Flow C released',
+      runnerStatus:
+        nextChamberId === 'A4'
+          ? 'Idle — A4 not connected'
+          : nextChamberId
+          ? `Idle — ${nextChamberId} ready`
+          : 'Flow C released',
       latestApprovedCheckIn: `${chamberId} ${def.name} (${version}) at ${timestamp}`,
       controlLevers: [
         {

@@ -128,6 +128,41 @@ export interface ScoutSearchCriteria {
   assignedAgentId: string;
 }
 
+export interface ManualJobIngressDraft {
+  rawPosting: string;
+  company: string;
+  title: string;
+  location: string;
+  pay: string;
+  sourceUrl: string;
+  runId: string;
+}
+
+export interface A3ServerStatus {
+  ok: boolean;
+  modulePresent: boolean;
+  pythonExecutable: string | null;
+  pythonVersion: string | null;
+  declaredRuntime: string;
+  defaultScoutNamespaceUuidAvailable: boolean;
+  defaultScoutNamespaceUuid: string | null;
+  sourceIntegrity: {
+    a3ScriptPath?: string;
+    a3ScriptSha256: string | null;
+    a3ScriptMatched: boolean;
+    commonScriptPath?: string;
+    commonScriptSha256: string | null;
+    commonScriptMatched: boolean;
+  };
+  upstreamChambers: {
+    A1: string;
+    A2: string;
+  };
+  downstreamChamber: {
+    A4: string;
+  };
+}
+
 export interface ChamberRuntime {
   id: ChamberId;
   status: ChamberStatus;
@@ -202,6 +237,8 @@ export interface WorkflowState {
   postingDraft: PostingIntakeDraft;
   admittedPosting: AdmittedPosting | null;
   scoutCriteria: ScoutSearchCriteria;
+  manualJobIngressDraft: ManualJobIngressDraft;
+  a3ServerStatus: A3ServerStatus | null;
   voyant: VoyantSessionState;
   disapproveDraft: string;
   isDisapproveOpen: boolean;

@@ -15,6 +15,7 @@ import {
 interface MaraViewsProps {
   chamberId: ChamberId;
   runtime: ChamberRuntime;
+  isModuleConnected: boolean;
   voyant: VoyantSessionState;
   jobAvailable: boolean;
   postingDraft: PostingIntakeDraft;
@@ -29,6 +30,7 @@ interface MaraViewsProps {
 export function MaraViews({
   chamberId,
   runtime,
+  isModuleConnected,
   voyant,
   jobAvailable,
   postingDraft,
@@ -279,6 +281,8 @@ export function MaraViews({
               <div className="mt-6 rounded-md border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-[13px] text-slate-700">
                 {runtime.status === 'hung'
                   ? 'Execution hung before decomposition returned. Use Retry above.'
+                  : !isModuleConnected
+                  ? 'B1 — Not connected. Start remains disabled.'
                   : !jobAvailable
                   ? 'Awaiting posting — enter and admit a posting first.'
                   : voyant.status === 'reachable'
@@ -309,13 +313,16 @@ export function MaraViews({
         <ModuleRuntimeStatusNotices runtime={runtime} />
         <div className="rounded-lg border border-slate-300 bg-white p-6 text-sm text-slate-800 shadow-xs">
           <p className="text-[15px] font-semibold text-slate-950">
-            {runtime.status === 'hung' ? `${chamberId} runner hung — use Retry above` : `${chamberId} awaiting execution`}
+            {runtime.status === 'hung'
+              ? `${chamberId} runner hung — use Retry above`
+              : !isModuleConnected
+              ? `${chamberId} — Not connected`
+              : `${chamberId} awaiting execution`}
           </p>
           <p className="mt-1 text-slate-700">
-            {chamberId === 'B2' && 'Click Start to construct the target requirement tree from the approved B1 clauses.'}
-            {chamberId === 'B3' && 'Click Start to query the Voyant corpus and stage proposed evidence bindings.'}
-            {chamberId === 'B4' && 'Click Start to run independent locator and verbatim quote verification across B3 bindings.'}
-            {chamberId === 'B5' && 'Click Start to synthesize the ranked PRISM arguments from B4 verified bindings.'}
+            {!isModuleConnected
+              ? `No computational module is connected for ${chamberId} yet. Start remains disabled.`
+              : 'Ready to execute connected module.'}
           </p>
         </div>
       </div>

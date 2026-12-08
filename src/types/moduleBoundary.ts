@@ -188,6 +188,7 @@ export interface ChamberModuleResult {
   provenance?: ChamberProvenanceInfo | null;
   downstreamDestination?: string | null;
   verification?: ChamberVerificationReport | null;
+  metadata?: Record<string, unknown>;
 }
 
 export interface ChamberExecutionFailure {
@@ -294,6 +295,7 @@ export interface ChamberAttemptRecord {
   rejectionReason: string | null;
   error: string | null;
   isRetry: boolean;
+  metadata?: Record<string, unknown>;
 }
 
 export interface ChamberExecutionCallbacks {

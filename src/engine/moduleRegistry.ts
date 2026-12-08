@@ -1,5 +1,5 @@
 import { CHAMBER_DEFINITIONS } from '../data/workflowStructure';
-import { a1ModuleAdapter } from '../modules/a1ModuleAdapter';
+import { A3ManualSuccessResponse, a3ModuleAdapter } from '../modules/a3ModuleAdapter';
 import {
   ChamberDependencyItem,
   ChamberExecutionMode,
@@ -16,7 +16,7 @@ import {
 export const EMPTY_MODULE_REGISTRY: ChamberModuleRegistry = {};
 
 export const DEFAULT_MODULE_REGISTRY: ChamberModuleRegistry = {
-  A1: a1ModuleAdapter,
+  A3: a3ModuleAdapter,
 };
 
 export function getChamberModuleAdapter(
@@ -158,6 +158,88 @@ export function buildChamberInputSubmission(
         field: 'isolation',
         valid: true,
         message: 'Tab 02 instructions, title fields (INV-A01), and candidate keys (INV-A02) are excluded from Tab 03 input.',
+      }
+    );
+  } else if (chamberId === 'A3') {
+    const d = state.manualJobIngressDraft;
+    const rawPostingPresent = d.rawPosting.trim().length > 0;
+    const priorPayload = (runtime.egress?.payload ?? null) as A3ManualSuccessResponse | null;
+    const hasPriorForRetry = Boolean(
+      priorPayload?.a3_result?.a3_receipt_ref &&
+        priorPayload?.intake_ref &&
+        priorPayload?.store_dir
+    );
+
+    source = 'OPERATOR_SUPPLIED_TEXT (Manual Job Ingress)';
+    version = 'SCOUT_MANUAL_SUBMISSION_v1';
+
+    payload = {
+      raw_posting: d.rawPosting,
+      company: d.company.trim() ? d.company.trim() : null,
+      title: d.title.trim() ? d.title.trim() : null,
+      location: d.location.trim() ? d.location.trim() : null,
+      pay: d.pay.trim() ? d.pay.trim() : null,
+      source_url: d.sourceUrl.trim() ? d.sourceUrl.trim() : null,
+      run_id: d.runId.trim() ? d.runId.trim() : null,
+      ...(hasPriorForRetry && priorPayload
+        ? {
+            store_dir: priorPayload.store_dir,
+            intake_ref: priorPayload.intake_ref,
+            prior_a3_ref: priorPayload.a3_result.a3_receipt_ref,
+            prior_observation_uuid:
+              priorPayload.sidecar?.observations?.[0]?.observation_uuid ?? null,
+            prior_first_commit_utc: priorPayload.sidecar?.first_commit_utc ?? null,
+            prior_receipt_id: priorPayload.a3_result.a3_receipt?.receipt_id ?? null,
+          }
+        : {}),
+    };
+
+    upstreamReferences.push(
+      {
+        chamberId: 'A1',
+        label: 'A1 Search setup (Disconnected — Replaced by Manual Job Ingress)',
+        artifactId: null,
+        version: null,
+        available: false,
+      },
+      {
+        chamberId: 'A2',
+        label: 'A2 Runner dispatch and return (Disconnected — Replaced by Manual Job Ingress)',
+        artifactId: null,
+        version: null,
+        available: false,
+      }
+    );
+
+    requiredFields.push({
+      key: 'raw_posting',
+      label: 'raw_posting (verbatim posting text)',
+      required: true,
+      present: rawPostingPresent,
+      value: rawPostingPresent ? `${d.rawPosting.length} chars` : undefined,
+    });
+
+    optionalFields.push(
+      { key: 'company', label: 'company', required: false, present: Boolean(d.company.trim()), value: d.company.trim() || null },
+      { key: 'title', label: 'title', required: false, present: Boolean(d.title.trim()), value: d.title.trim() || null },
+      { key: 'location', label: 'location', required: false, present: Boolean(d.location.trim()), value: d.location.trim() || null },
+      { key: 'pay', label: 'pay', required: false, present: Boolean(d.pay.trim()), value: d.pay.trim() || null },
+      { key: 'source_url', label: 'source_url', required: false, present: Boolean(d.sourceUrl.trim()), value: d.sourceUrl.trim() || null },
+      { key: 'run_id', label: 'run_id', required: false, present: Boolean(d.runId.trim()), value: d.runId.trim() || null }
+    );
+
+    validationResults.push(
+      {
+        field: 'raw_posting',
+        valid: rawPostingPresent,
+        message: rawPostingPresent
+          ? 'Non-empty raw_posting captured verbatim without rewriting or trimming.'
+          : 'Non-empty raw_posting is required before starting A3.',
+      },
+      {
+        field: 'bypass_non_forgery',
+        valid: true,
+        message: 'A1 Disk & A2 Retrieval Bypassed (null — not forged).',
       }
     );
   } else if (chamberId === 'B1') {
@@ -354,6 +436,37 @@ export function buildChamberDependencies(
         ? `soc_code=${state.scoutCriteria.socCode.trim()}, naics_code=${state.scoutCriteria.naicsCode.trim()}, zip_code=${state.scoutCriteria.zipCode.trim()}`
         : 'Requires soc_code, naics_code, and zip_code.',
     });
+  } else if (chamberId === 'A3') {
+    const rawPresent = state.manualJobIngressDraft.rawPosting.trim().length > 0;
+    const status = state.a3ServerStatus;
+
+    items.push(
+      {
+        id: 'upstream-manual-ingress',
+        kind: 'upstream_artifact',
+        name: 'Operator Manual Job Ingress (OPERATOR_SUPPLIED_TEXT)',
+        status: rawPresent ? 'available' : 'missing',
+        detail: rawPresent
+          ? `Verbatim raw_posting provided (${state.manualJobIngressDraft.rawPosting.length} chars).`
+          : 'Awaiting non-empty raw_posting text in Inspection.',
+      },
+      {
+        id: 'upstream-a1-a2-bypassed',
+        kind: 'upstream_artifact',
+        name: 'A1 / A2 Scout upstream lineage',
+        status: 'disconnected',
+        detail: status
+          ? `A1 = ${status.upstreamChambers.A1} · A2 = ${status.upstreamChambers.A2}`
+          : 'A1/A2 = Disconnected (Manual Ingress)',
+      },
+      {
+        id: 'downstream-a4',
+        kind: 'upstream_artifact',
+        name: 'A4 Integrity freeze (downstream)',
+        status: 'disconnected',
+        detail: status?.downstreamChamber.A4 ?? 'Not connected',
+      }
+    );
   } else if (chamberId === 'B1') {
     const hasAdmitted = state.entryMode === 'supplied_job' && state.admittedPosting !== null;
     const hasA5 = state.chambers.A5.status === 'approved';
@@ -427,7 +540,49 @@ export function buildChamberDependencies(
   }
 
   if (adapter?.requiredDependencies) {
+    const a3Status = chamberId === 'A3' ? state.a3ServerStatus : null;
     for (const dep of adapter.requiredDependencies) {
+      if (chamberId === 'A3' && a3Status) {
+        if (dep.id === 'dep-a3-python-runtime') {
+          const hasPy = Boolean(a3Status.pythonVersion);
+          const hasNs = a3Status.defaultScoutNamespaceUuidAvailable;
+          items.push({
+            id: dep.id,
+            kind: dep.kind,
+            name: dep.name,
+            status: hasPy && hasNs ? 'available' : 'missing',
+            detail: hasPy
+              ? `${a3Status.pythonVersion} (${a3Status.pythonExecutable}) · DEFAULT_SCOUT_NAMESPACE_UUID=${hasNs ? 'available' : 'missing'} · Declared ${a3Status.declaredRuntime}`
+              : 'Python interpreter unavailable on host.',
+          });
+          continue;
+        }
+        if (dep.id === 'dep-a3-source') {
+          items.push({
+            id: dep.id,
+            kind: dep.kind,
+            name: dep.name,
+            status: a3Status.sourceIntegrity.a3ScriptMatched ? 'available' : 'missing',
+            detail: a3Status.sourceIntegrity.a3ScriptSha256
+              ? `${a3Status.sourceIntegrity.a3ScriptMatched ? 'Verified' : 'Mismatch'} SHA-256: ${a3Status.sourceIntegrity.a3ScriptSha256}`
+              : 'Missing Mara/A/a3/a3_evidence_processor.py',
+          });
+          continue;
+        }
+        if (dep.id === 'dep-a3-common-source') {
+          items.push({
+            id: dep.id,
+            kind: dep.kind,
+            name: dep.name,
+            status: a3Status.sourceIntegrity.commonScriptMatched ? 'available' : 'missing',
+            detail: a3Status.sourceIntegrity.commonScriptSha256
+              ? `${a3Status.sourceIntegrity.commonScriptMatched ? 'Verified' : 'Mismatch'} SHA-256: ${a3Status.sourceIntegrity.commonScriptSha256}`
+              : 'Missing Mara/A/common.py',
+          });
+          continue;
+        }
+      }
+
       items.push({
         id: dep.id,
         kind: dep.kind,

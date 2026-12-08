@@ -10,10 +10,12 @@ import {
   isJobAvailableForB1,
 } from '../engine/workflowEngine';
 import {
+  A3ServerStatus,
   ChamberId,
   ChamberModuleAdapter,
   FlowId,
   InspectionTab,
+  ManualJobIngressDraft,
   PostingIntakeDraft,
   ScoutSearchCriteria,
   WorkflowState,
@@ -41,6 +43,8 @@ interface ChamberWorkspaceProps {
   onUpdatePostingDraft: (patch: Partial<PostingIntakeDraft>) => void;
   onAdmitPosting: () => void;
   onUpdateScoutCriteria: (patch: Partial<ScoutSearchCriteria>) => void;
+  onUpdateManualJobIngressDraft: (patch: Partial<ManualJobIngressDraft>) => void;
+  onA3StatusLoaded: (status: A3ServerStatus) => void;
 }
 
 const INSPECTION_TABS: Array<{ id: InspectionTab; label: string }> = [
@@ -70,21 +74,28 @@ export function ChamberWorkspace({
   onUpdatePostingDraft,
   onAdmitPosting,
   onUpdateScoutCriteria,
+  onUpdateManualJobIngressDraft,
+  onA3StatusLoaded,
 }: ChamberWorkspaceProps) {
   const def = CHAMBER_DEFINITIONS[chamberId];
   const runtime = state.chambers[chamberId];
 
-  const startEnabled = canStartChamber(state, chamberId);
+  const startEnabled = canStartChamber(state, chamberId, { adapter });
   const retryEnabled = canRetryChamber(state, chamberId);
   const disapproveEnabled = canDisapproveChamber(state, chamberId);
   const approveEnabled = canApproveChamber(state, chamberId);
-  const statusLabel = getChamberStatusText(state, chamberId);
+  const statusLabel = getChamberStatusText(state, chamberId, adapter);
 
   const isBypassed = runtime.status === 'bypassed';
   const hasRejectionNote = runtime.rejectionReason.trim().length > 0;
   const draftReasonReady = state.disapproveDraft.trim().length > 0;
 
-  const moduleBadgeText = adapter
+  const isCauterizedManual =
+    isBypassed && state.entryMode === 'scout' && (chamberId === 'A1' || chamberId === 'A2');
+
+  const moduleBadgeText = isCauterizedManual
+    ? 'Module · Disconnected — Replaced by Manual Job Ingress'
+    : adapter
     ? adapter.executionMode === 'synthetic_demo'
       ? `Synthetic demo · ${adapter.moduleName} (${adapter.moduleVersion})`
       : `Module · ${adapter.moduleName} (${adapter.moduleVersion})`
@@ -230,16 +241,22 @@ export function ChamberWorkspace({
               <ScoutViews
                 chamberId={chamberId}
                 runtime={runtime}
+                entryMode={state.entryMode}
                 isBypassed={isBypassed}
+                isModuleConnected={Boolean(adapter)}
                 admittedPosting={state.admittedPosting}
                 scoutCriteria={state.scoutCriteria}
+                manualJobIngressDraft={state.manualJobIngressDraft}
+                a3ServerStatus={state.a3ServerStatus}
                 onUpdateScoutCriteria={onUpdateScoutCriteria}
+                onUpdateManualJobIngressDraft={onUpdateManualJobIngressDraft}
               />
             )}
             {def.flow === 'B' && (
               <MaraViews
                 chamberId={chamberId}
                 runtime={runtime}
+                isModuleConnected={Boolean(adapter)}
                 voyant={state.voyant}
                 jobAvailable={isJobAvailableForB1(state)}
                 postingDraft={state.postingDraft}
@@ -252,7 +269,11 @@ export function ChamberWorkspace({
               />
             )}
             {def.flow === 'C' && (
-              <FactoryViews chamberId={chamberId} runtime={runtime} />
+              <FactoryViews
+                chamberId={chamberId}
+                runtime={runtime}
+                isModuleConnected={Boolean(adapter)}
+              />
             )}
           </>
         ) : (
@@ -262,6 +283,7 @@ export function ChamberWorkspace({
             runtime={runtime}
             tab={state.activeTab}
             adapter={adapter}
+            onA3StatusLoaded={onA3StatusLoaded}
           />
         )}
       </div>

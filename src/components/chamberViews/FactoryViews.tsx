@@ -8,9 +8,10 @@ import {
 interface FactoryViewsProps {
   chamberId: ChamberId;
   runtime: ChamberRuntime;
+  isModuleConnected: boolean;
 }
 
-export function FactoryViews({ chamberId, runtime }: FactoryViewsProps) {
+export function FactoryViews({ chamberId, runtime, isModuleConnected }: FactoryViewsProps) {
   if (runtime.status === 'running') {
     return <RunningModuleProgressCard runtime={runtime} />;
   }
@@ -30,14 +31,14 @@ export function FactoryViews({ chamberId, runtime }: FactoryViewsProps) {
           <p className="text-[15px] font-semibold text-slate-950">
             {runtime.status === 'hung'
               ? `${chamberId} runner hung — use Retry above`
+              : !isModuleConnected
+              ? `${chamberId} — Not connected`
               : `${chamberId} awaiting execution`}
           </p>
           <p className="mt-1 text-slate-700">
-            {chamberId === 'C1' && 'Click Start to resolve entities, employment spans, and checked-zero exclusions from B5 PRISM.'}
-            {chamberId === 'C2' && 'Click Start to express resolved claims into tailored résumé bullet statements.'}
-            {chamberId === 'C3' && 'Click Start to construct and mint the structured résumé artifact with full citation lineage.'}
-            {chamberId === 'C4' && 'Click Start to validate ATS structure, chronology, and zero-unsupported-claim rules.'}
-            {chamberId === 'C5' && 'Click Start to stage the final formatted résumé preview for release sign-off.'}
+            {!isModuleConnected
+              ? `No computational module is connected for ${chamberId} yet. Start remains disabled.`
+              : 'Ready to execute connected module.'}
           </p>
         </div>
       </div>

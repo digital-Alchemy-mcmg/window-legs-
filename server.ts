@@ -10,10 +10,13 @@ const PORT = 3000;
 const ROOT_DIR = process.cwd();
 const MARA_A_DIR = path.resolve(ROOT_DIR, 'Mara/A');
 const A1_SCRIPT_PATH = path.resolve(MARA_A_DIR, 'a1/a1_scout_compile.py');
+const A3_SCRIPT_PATH = path.resolve(MARA_A_DIR, 'a3/a3_evidence_processor.py');
 const COMMON_SCRIPT_PATH = path.resolve(MARA_A_DIR, 'common.py');
 const MANIFEST_PATH = path.resolve(ROOT_DIR, 'INTEGRATION_MANIFEST.json');
+const RUNTIME_A_STORE_ROOT = path.resolve(ROOT_DIR, '.mara_runtime/a_store');
 
 const EXPECTED_A1_SHA256 = 'e77cf5153e32c6f703b3cc162f2011fb32e0df132cbe34de1ff1723dd0313d30';
+const EXPECTED_A3_SHA256 = '31f425394060cd7ed4731c56729efbbebd31a1057fe33ca8dba6ae5eb580f503';
 const EXPECTED_COMMON_SHA256 = '3a48436ba0197d8a159b3d4ba9e2cc53b4d869cf527dd030c954f39a9fee1939';
 
 function canonicalSort(value: unknown): unknown {
@@ -147,6 +150,191 @@ function runPythonA1(payload: {
   });
 }
 
+const PYTHON_A3_STATUS_SCRIPT = `
+import json
+import sys
+
+req = json.loads(sys.stdin.read())
+mara_a_dir = req["mara_a_dir"]
+if mara_a_dir not in sys.path:
+    sys.path.insert(0, mara_a_dir)
+
+from common import DEFAULT_SCOUT_NAMESPACE_UUID
+from a3.a3_evidence_processor import (
+    ScoutArtifactStore,
+    adapt_manual_submission_to_prepared_intake,
+    process_a3,
+)
+
+print(json.dumps({
+    "ok": True,
+    "defaultScoutNamespaceUuidAvailable": bool(DEFAULT_SCOUT_NAMESPACE_UUID),
+    "defaultScoutNamespaceUuid": DEFAULT_SCOUT_NAMESPACE_UUID,
+    "pythonVersionInfo": f"Python {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+    "exportsVerified": all([
+        callable(adapt_manual_submission_to_prepared_intake),
+        callable(process_a3),
+        ScoutArtifactStore is not None,
+    ]),
+}, ensure_ascii=False))
+`;
+
+const PYTHON_A3_MANUAL_BRIDGE_SCRIPT = `
+import json
+import sys
+from pathlib import Path
+
+req = json.loads(sys.stdin.read())
+mara_a_dir = req["mara_a_dir"]
+if mara_a_dir not in sys.path:
+    sys.path.insert(0, mara_a_dir)
+
+from common import DEFAULT_SCOUT_NAMESPACE_UUID
+from a3.a3_evidence_processor import (
+    A3ProcessingError,
+    MissingNamespaceError,
+    ScoutArtifactStore,
+    UnauthorizedWriterError,
+    adapt_manual_submission_to_prepared_intake,
+    process_a3,
+)
+
+try:
+    store_path = Path(req["store_dir"]).resolve()
+    store = ScoutArtifactStore(store_path)
+
+    prior_a3_ref = req.get("prior_a3_ref")
+    if prior_a3_ref is not None:
+        prior_receipt = store.get_artifact(prior_a3_ref)
+        intake_ref = req.get("intake_ref") or prior_receipt["a2_intake_ref"]
+    else:
+        intake_ref = adapt_manual_submission_to_prepared_intake(
+            store,
+            raw_posting=req.get("raw_posting"),
+            submission_id=req.get("submission_id"),
+            run_id=req.get("run_id"),
+            company=req.get("company"),
+            title=req.get("title"),
+            source_url=req.get("source_url"),
+            location=req.get("location"),
+            pay=req.get("pay"),
+        )
+
+    operation_id = req.get("operation_id")
+    if not isinstance(operation_id, str) or not operation_id.strip():
+        raise A3ProcessingError("operation_id is required")
+
+    a3_result = process_a3(
+        store,
+        intake_ref,
+        namespace_uuid=DEFAULT_SCOUT_NAMESPACE_UUID,
+        operation_id=operation_id,
+        prior_a3_ref=prior_a3_ref,
+        producer_actor_id="operator-manual-ingress",
+    )
+
+    intake = store.get_artifact(intake_ref)
+    raw_submission = store.get_artifact(intake["raw_submission_ref"])
+    sidecar_lookup = store.resolve_sidecar_url(a3_result["sidecar_url"])
+    sidecar = sidecar_lookup["data"]
+    envelope = store.get_artifact(a3_result["envelope_ref"])
+
+    print(json.dumps({
+        "ok": True,
+        "store_dir": req["store_dir_rel"],
+        "intake_ref": intake_ref,
+        "intake": intake,
+        "raw_submission": raw_submission,
+        "a3_result": a3_result,
+        "sidecar": sidecar,
+        "envelope": envelope,
+    }, ensure_ascii=False))
+except (A3ProcessingError, UnauthorizedWriterError, MissingNamespaceError) as exc:
+    print(json.dumps({
+        "ok": False,
+        "errorType": type(exc).__name__,
+        "message": str(exc),
+    }, ensure_ascii=False))
+except Exception as exc:
+    print(json.dumps({
+        "ok": False,
+        "errorType": type(exc).__name__,
+        "message": str(exc),
+    }, ensure_ascii=False))
+`;
+
+function resolveSafeStoreDir(requestedStoreDir?: unknown): { absPath: string; relPath: string } {
+  fs.mkdirSync(RUNTIME_A_STORE_ROOT, { recursive: true });
+  if (typeof requestedStoreDir === 'string' && requestedStoreDir.trim().length > 0) {
+    const candidate = path.resolve(ROOT_DIR, requestedStoreDir.trim());
+    if (!candidate.startsWith(RUNTIME_A_STORE_ROOT + path.sep)) {
+      throw new Error('store_dir must reside inside .mara_runtime/a_store');
+    }
+    return {
+      absPath: candidate,
+      relPath: path.relative(ROOT_DIR, candidate),
+    };
+  }
+  const slug = `manual-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
+  const absPath = path.join(RUNTIME_A_STORE_ROOT, slug);
+  return {
+    absPath,
+    relPath: path.relative(ROOT_DIR, absPath),
+  };
+}
+
+function validateStoreRefPath(ref: unknown, storeAbsPath: string, label: string): Record<string, unknown> | null {
+  if (ref === null || ref === undefined) return null;
+  if (typeof ref !== 'object' || Array.isArray(ref)) {
+    throw new Error(`${label} must be an artifact reference object`);
+  }
+  const refObj = ref as Record<string, unknown>;
+  if (typeof refObj.path !== 'string' || !refObj.path.trim()) {
+    throw new Error(`${label}.path must be a non-empty string`);
+  }
+  const resolved = path.resolve(ROOT_DIR, refObj.path);
+  if (!resolved.startsWith(storeAbsPath + path.sep)) {
+    throw new Error(`${label}.path must reside inside the active ScoutArtifactStore directory`);
+  }
+  return refObj;
+}
+
+function runPythonJson(script: string, stdinPayload: Record<string, unknown>): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    const proc = spawn('/usr/bin/python3', ['-I', '-B', '-c', script], {
+      cwd: ROOT_DIR,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    let stdout = '';
+    let stderr = '';
+
+    proc.stdout.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString('utf8');
+    });
+    proc.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf8');
+    });
+    proc.on('error', (err) => {
+      reject(err);
+    });
+    proc.on('close', (code) => {
+      if (!stdout.trim()) {
+        reject(new Error(stderr.trim() || `Python exited with code ${code ?? 'unknown'}`));
+        return;
+      }
+      try {
+        resolve(JSON.parse(stdout.trim()) as Record<string, unknown>);
+      } catch (err) {
+        reject(new Error(`Invalid JSON from A3 Python process: ${err instanceof Error ? err.message : String(err)}`));
+      }
+    });
+
+    proc.stdin.write(JSON.stringify(stdinPayload));
+    proc.stdin.end();
+  });
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
@@ -266,6 +454,177 @@ async function startServer() {
           pythonVersion,
           declaredRuntime: 'Python 3.12.x standard library',
         },
+      });
+    }
+  });
+
+  app.get('/api/chambers/a3/status', async (_req, res) => {
+    const pythonVersion = await getPythonVersion();
+    const a3Sha = fileSha256(A3_SCRIPT_PATH);
+    const commonSha = fileSha256(COMMON_SCRIPT_PATH);
+    const modulePresent = fs.existsSync(A3_SCRIPT_PATH) && fs.existsSync(COMMON_SCRIPT_PATH);
+    const a3ScriptMatched = a3Sha === EXPECTED_A3_SHA256;
+    const commonScriptMatched = commonSha === EXPECTED_COMMON_SHA256;
+
+    let defaultScoutNamespaceUuidAvailable = false;
+    let defaultScoutNamespaceUuid: string | null = null;
+    let exportsVerified = false;
+    let pythonProbeVersion: string | null = pythonVersion;
+
+    if (modulePresent && a3ScriptMatched && commonScriptMatched && pythonVersion) {
+      try {
+        const probe = await runPythonJson(PYTHON_A3_STATUS_SCRIPT, { mara_a_dir: MARA_A_DIR });
+        defaultScoutNamespaceUuidAvailable = Boolean(probe.defaultScoutNamespaceUuidAvailable);
+        defaultScoutNamespaceUuid =
+          typeof probe.defaultScoutNamespaceUuid === 'string'
+            ? probe.defaultScoutNamespaceUuid
+            : null;
+        exportsVerified = Boolean(probe.exportsVerified);
+        if (typeof probe.pythonVersionInfo === 'string') {
+          pythonProbeVersion = probe.pythonVersionInfo;
+        }
+      } catch {
+        defaultScoutNamespaceUuidAvailable = false;
+        exportsVerified = false;
+      }
+    }
+
+    const ok =
+      modulePresent &&
+      a3ScriptMatched &&
+      commonScriptMatched &&
+      Boolean(pythonProbeVersion) &&
+      defaultScoutNamespaceUuidAvailable &&
+      exportsVerified;
+
+    res.json({
+      ok,
+      modulePresent,
+      pythonExecutable: pythonProbeVersion ? '/usr/bin/python3' : null,
+      pythonVersion: pythonProbeVersion,
+      declaredRuntime: 'Python 3.12.x standard library',
+      defaultScoutNamespaceUuidAvailable,
+      defaultScoutNamespaceUuid,
+      sourceIntegrity: {
+        a3ScriptPath: 'Mara/A/a3/a3_evidence_processor.py',
+        a3ScriptSha256: a3Sha,
+        a3ScriptMatched,
+        commonScriptPath: 'Mara/A/common.py',
+        commonScriptSha256: commonSha,
+        commonScriptMatched,
+      },
+      upstreamChambers: {
+        A1: 'Disconnected (Manual Ingress)',
+        A2: 'Disconnected (Manual Ingress)',
+      },
+      downstreamChamber: {
+        A4: 'Not connected',
+      },
+    });
+  });
+
+  app.post('/api/chambers/a3/manual-submit', async (req, res) => {
+    const a3Sha = fileSha256(A3_SCRIPT_PATH);
+    const commonSha = fileSha256(COMMON_SCRIPT_PATH);
+    const pythonVersion = await getPythonVersion();
+
+    if (!fs.existsSync(A3_SCRIPT_PATH) || !fs.existsSync(COMMON_SCRIPT_PATH)) {
+      res.status(503).json({
+        ok: false,
+        errorType: 'MissingModuleSource',
+        message: 'Reconstructed A3 Python files were not found on disk.',
+      });
+      return;
+    }
+
+    if (a3Sha !== EXPECTED_A3_SHA256 || commonSha !== EXPECTED_COMMON_SHA256) {
+      res.status(500).json({
+        ok: false,
+        errorType: 'SourceIntegrityMismatch',
+        message: 'A3 or common Python source SHA-256 mismatch.',
+      });
+      return;
+    }
+
+    if (!pythonVersion) {
+      res.status(503).json({
+        ok: false,
+        errorType: 'RuntimeUnavailable',
+        message: 'Python interpreter (/usr/bin/python3) is unavailable.',
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as {
+      raw_posting?: unknown;
+      company?: unknown;
+      title?: unknown;
+      location?: unknown;
+      pay?: unknown;
+      source_url?: unknown;
+      run_id?: unknown;
+      submission_id?: unknown;
+      operation_id?: unknown;
+      prior_a3_ref?: unknown;
+      intake_ref?: unknown;
+      store_dir?: unknown;
+    };
+
+    let resolvedStore: { absPath: string; relPath: string };
+    let priorA3Ref: Record<string, unknown> | null = null;
+    let intakeRef: Record<string, unknown> | null = null;
+
+    try {
+      resolvedStore = resolveSafeStoreDir(body.store_dir);
+      priorA3Ref = validateStoreRefPath(body.prior_a3_ref, resolvedStore.absPath, 'prior_a3_ref');
+      intakeRef = validateStoreRefPath(body.intake_ref, resolvedStore.absPath, 'intake_ref');
+    } catch (err) {
+      res.status(400).json({
+        ok: false,
+        errorType: 'A3ProcessingError',
+        message: err instanceof Error ? err.message : String(err),
+      });
+      return;
+    }
+
+    const operationId =
+      typeof body.operation_id === 'string' && body.operation_id.trim().length > 0
+        ? body.operation_id.trim()
+        : `OP-MAN-${crypto.randomUUID().slice(0, 8)}`;
+
+    try {
+      const outcome = await runPythonJson(PYTHON_A3_MANUAL_BRIDGE_SCRIPT, {
+        mara_a_dir: MARA_A_DIR,
+        store_dir: resolvedStore.absPath,
+        store_dir_rel: resolvedStore.relPath,
+        raw_posting: body.raw_posting ?? null,
+        company: body.company ?? null,
+        title: body.title ?? null,
+        location: body.location ?? null,
+        pay: body.pay ?? null,
+        source_url: body.source_url ?? null,
+        run_id: body.run_id ?? null,
+        submission_id: body.submission_id ?? null,
+        operation_id: operationId,
+        prior_a3_ref: priorA3Ref,
+        intake_ref: intakeRef,
+      });
+
+      if (!outcome.ok) {
+        res.status(400).json({
+          ok: false,
+          errorType: typeof outcome.errorType === 'string' ? outcome.errorType : 'A3ProcessingError',
+          message: typeof outcome.message === 'string' ? outcome.message : 'A3 manual submission failed.',
+        });
+        return;
+      }
+
+      res.json(outcome);
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        errorType: 'PythonExecutionError',
+        message: err instanceof Error ? err.message : String(err),
       });
     }
   });

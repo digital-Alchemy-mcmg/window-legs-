@@ -66,8 +66,8 @@ export function StatusText({ status, label, canStart = false, compact = false }:
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 font-semibold whitespace-nowrap ${
-        compact ? 'text-xs' : 'text-[14px]'
+      className={`inline-flex items-center gap-1.5 font-semibold ${
+        compact ? 'text-xs text-left leading-snug' : 'text-[14px] whitespace-nowrap'
       } ${colorMap[status]}`}
     >
       {renderIcon()}

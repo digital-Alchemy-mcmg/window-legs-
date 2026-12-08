@@ -26,15 +26,18 @@ import {
   retryChamberWithReason,
   selectChamber,
   selectFlow,
+  setA3ServerStatus,
   setInspectionTab,
   setVoyantUrl,
   submitDisapproveReason,
   updateChamberProgress,
   updateDisapproveDraft,
+  updateManualJobIngressDraft,
   updatePostingDraft,
   updateScoutCriteria,
 } from './engine/workflowEngine';
 import {
+  A3ServerStatus,
   ChamberExecutionCallbacks,
   ChamberExecutionHandle,
   ChamberId,
@@ -42,6 +45,7 @@ import {
   EntryMode,
   FlowId,
   InspectionTab,
+  ManualJobIngressDraft,
   PostingIntakeDraft,
   ScoutSearchCriteria,
   WorkflowState,
@@ -52,17 +56,12 @@ interface AppProps {
 }
 
 export default function App({ moduleRegistry = DEFAULT_MODULE_REGISTRY }: AppProps) {
-  const [state, setState] = useState<WorkflowState>(() => createInitialState('supplied_job'));
-  const timerRef = useRef<number | null>(null);
+  const [state, setState] = useState<WorkflowState>(() => createInitialState('scout'));
   const handlesRef = useRef<Partial<Record<ChamberId, ChamberExecutionHandle>>>({});
   const stateRef = useRef(state);
   stateRef.current = state;
 
   const abortAllRuns = () => {
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
     for (const id of Object.keys(handlesRef.current) as ChamberId[]) {
       try {
         handlesRef.current[id]?.abort?.();
@@ -73,32 +72,85 @@ export default function App({ moduleRegistry = DEFAULT_MODULE_REGISTRY }: AppPro
     }
   };
 
+  const probeA3Status = () => {
+    fetch('/api/chambers/a3/status')
+      .then((res) => (res.ok ? (res.json() as Promise<A3ServerStatus>) : null))
+      .then((data) => {
+        if (data) {
+          setState((prev) => setA3ServerStatus(prev, data));
+        } else {
+          setState((prev) =>
+            setA3ServerStatus(prev, {
+              ok: false,
+              modulePresent: false,
+              pythonExecutable: null,
+              pythonVersion: null,
+              declaredRuntime: 'Python 3.12.x standard library',
+              defaultScoutNamespaceUuidAvailable: false,
+              defaultScoutNamespaceUuid: null,
+              sourceIntegrity: {
+                a3ScriptSha256: null,
+                a3ScriptMatched: false,
+                commonScriptSha256: null,
+                commonScriptMatched: false,
+              },
+              upstreamChambers: {
+                A1: 'Disconnected (Manual Ingress)',
+                A2: 'Disconnected (Manual Ingress)',
+              },
+              downstreamChamber: {
+                A4: 'Not connected',
+              },
+            })
+          );
+        }
+      })
+      .catch(() => {
+        setState((prev) =>
+          setA3ServerStatus(prev, {
+            ok: false,
+            modulePresent: false,
+            pythonExecutable: null,
+            pythonVersion: null,
+            declaredRuntime: 'Python 3.12.x standard library',
+            defaultScoutNamespaceUuidAvailable: false,
+            defaultScoutNamespaceUuid: null,
+            sourceIntegrity: {
+              a3ScriptSha256: null,
+              a3ScriptMatched: false,
+              commonScriptSha256: null,
+              commonScriptMatched: false,
+            },
+            upstreamChambers: {
+              A1: 'Disconnected (Manual Ingress)',
+              A2: 'Disconnected (Manual Ingress)',
+            },
+            downstreamChamber: {
+              A4: 'Not connected',
+            },
+          })
+        );
+      });
+  };
+
   useEffect(() => {
+    probeA3Status();
     return () => {
       abortAllRuns();
     };
   }, []);
 
-  const scheduleUnconnectedCompletion = (chamberId: ChamberId, runId: string) => {
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-    }
-    timerRef.current = window.setTimeout(() => {
-      setState((prev) => completeChamberRun(prev, chamberId, { unconnected: true, runId }));
-      timerRef.current = null;
-    }, 140);
-  };
-
   const executeChamber = (chamberId: ChamberId, isRetry: boolean) => {
     const adapter = getChamberModuleAdapter(moduleRegistry, chamberId);
-    const moduleMeta = adapter
-      ? {
-          moduleId: adapter.moduleId,
-          moduleName: adapter.moduleName,
-          moduleVersion: adapter.moduleVersion,
-          executionMode: adapter.executionMode,
-        }
-      : null;
+    if (!adapter) {
+      return;
+    }
+    const moduleMeta = {
+      moduleId: adapter.moduleId,
+      moduleName: adapter.moduleName,
+      moduleVersion: adapter.moduleVersion,
+      executionMode: adapter.executionMode,
+    };
 
     let initiatedRunId: string | null = null;
     let builtSubmission: ReturnType<typeof buildChamberInputSubmission> | null = null;
@@ -127,11 +179,6 @@ export default function App({ moduleRegistry = DEFAULT_MODULE_REGISTRY }: AppPro
       const runId = initiatedRunId;
       const submission = builtSubmission;
       if (!runId || !submission) return;
-
-      if (!adapter) {
-        scheduleUnconnectedCompletion(chamberId, runId);
-        return;
-      }
 
       const callbacks: ChamberExecutionCallbacks = {
         onEvent: (evt) => {
@@ -199,7 +246,15 @@ export default function App({ moduleRegistry = DEFAULT_MODULE_REGISTRY }: AppPro
 
   const handleSelectEntryMode = (mode: EntryMode) => {
     abortAllRuns();
-    setState(createInitialState(mode));
+    setState((prev) => {
+      const fresh = createInitialState(mode);
+      return mode === 'scout' && prev.a3ServerStatus
+        ? setA3ServerStatus(fresh, prev.a3ServerStatus)
+        : fresh;
+    });
+    if (mode === 'scout') {
+      probeA3Status();
+    }
   };
 
   const handleStart = (chamberId: ChamberId) => {
@@ -402,6 +457,14 @@ export default function App({ moduleRegistry = DEFAULT_MODULE_REGISTRY }: AppPro
     setState((prev) => updateScoutCriteria(prev, patch));
   };
 
+  const handleUpdateManualJobIngressDraft = (patch: Partial<ManualJobIngressDraft>) => {
+    setState((prev) => updateManualJobIngressDraft(prev, patch));
+  };
+
+  const handleA3StatusLoaded = (status: A3ServerStatus) => {
+    setState((prev) => setA3ServerStatus(prev, status));
+  };
+
   const activeChamberId = getActiveChamberId(state);
   const activeRuntime = state.chambers[activeChamberId];
   const hasLocalUnapprovedWork =
@@ -439,6 +502,8 @@ export default function App({ moduleRegistry = DEFAULT_MODULE_REGISTRY }: AppPro
           onUpdatePostingDraft={handleUpdatePostingDraft}
           onAdmitPosting={handleAdmitPosting}
           onUpdateScoutCriteria={handleUpdateScoutCriteria}
+          onUpdateManualJobIngressDraft={handleUpdateManualJobIngressDraft}
+          onA3StatusLoaded={handleA3StatusLoaded}
         />
       </main>
     </div>
