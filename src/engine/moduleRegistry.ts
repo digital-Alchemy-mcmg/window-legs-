@@ -350,9 +350,10 @@ export function buildChamberInputSubmission(
     }
 
     source = upstreamApproved && upstreamId
-      ? state.workbook.connectionStatus === 'connected'
+      ? state.workbook.connectionStatus === 'connected' &&
+        upstream?.checkInStatus === 'checked_in'
         ? `Shared library (${upstreamId} ${upstream?.approvedVersion ?? ''})`.trim()
-        : `Approved gate ${upstreamId}`
+        : `Approved locally (${upstreamId} ${upstream?.approvedVersion ?? ''} — shared library not connected)`.trim()
       : null;
     version = upstream?.approvedVersion ?? null;
     payload = upstreamApproved ? upstreamPayload : null;
@@ -544,16 +545,29 @@ export function buildChamberDependencies(
     for (const dep of adapter.requiredDependencies) {
       if (chamberId === 'A3' && a3Status) {
         if (dep.id === 'dep-a3-python-runtime') {
-          const hasPy = Boolean(a3Status.pythonVersion);
+          const hasPy = Boolean(a3Status.pythonVersion && a3Status.pythonExecutable);
+          const isCompatible =
+            a3Status.runtimeCompatible ??
+            Boolean(a3Status.pythonVersion?.startsWith('Python 3.12.'));
           const hasNs = a3Status.defaultScoutNamespaceUuidAvailable;
+          const versionTuple =
+            Array.isArray(a3Status.pythonVersionInfo) && a3Status.pythonVersionInfo.length >= 3
+              ? `version_info=(${a3Status.pythonVersionInfo.join(', ')})`
+              : null;
           items.push({
             id: dep.id,
             kind: dep.kind,
             name: dep.name,
-            status: hasPy && hasNs ? 'available' : 'missing',
+            status: !hasPy
+              ? 'missing'
+              : !isCompatible
+              ? 'incompatible'
+              : hasNs
+              ? 'available'
+              : 'missing',
             detail: hasPy
-              ? `${a3Status.pythonVersion} (${a3Status.pythonExecutable}) · DEFAULT_SCOUT_NAMESPACE_UUID=${hasNs ? 'available' : 'missing'} · Declared ${a3Status.declaredRuntime}`
-              : 'Python interpreter unavailable on host.',
+              ? `${a3Status.pythonVersion}${versionTuple ? ` · ${versionTuple}` : ''} (${a3Status.pythonExecutable}) · ${isCompatible ? 'Compatible with' : 'INCOMPATIBLE with'} declared ${a3Status.declaredRuntime} · DEFAULT_SCOUT_NAMESPACE_UUID=${hasNs ? 'available' : 'missing'}${a3Status.runtimeError ? ` · ${a3Status.runtimeError}` : ''}`
+              : a3Status.runtimeError ?? `Python 3.12.x interpreter unavailable on host (${a3Status.declaredRuntime}).`,
           });
           continue;
         }

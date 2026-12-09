@@ -143,6 +143,9 @@ export interface A3ServerStatus {
   modulePresent: boolean;
   pythonExecutable: string | null;
   pythonVersion: string | null;
+  pythonVersionInfo?: number[] | null;
+  runtimeCompatible?: boolean;
+  runtimeError?: string | null;
   declaredRuntime: string;
   defaultScoutNamespaceUuidAvailable: boolean;
   defaultScoutNamespaceUuid: string | null;
@@ -176,7 +179,12 @@ export interface ChamberRuntime {
   rejectionHistory: Array<{ attempt: number; reason: string; timestamp: string }>;
   approvedVersion: string | null;
   approvalDisposition: 'pending' | 'approved' | 'disapproved' | 'bypassed';
-  checkInStatus: 'not_checked_in' | 'checked_in' | 'checkin_failed' | 'bypassed';
+  checkInStatus:
+    | 'not_checked_in'
+    | 'approved_local_not_checked_in'
+    | 'checked_in'
+    | 'checkin_failed'
+    | 'bypassed';
   lastError: string | null;
   ingress: ChamberIngressSnapshot | null;
   processing: ChamberProcessingSnapshot;
@@ -215,7 +223,7 @@ export interface WorkbookAgentOpEntry {
   chamberId: ChamberId;
   runner: string;
   receipt: string;
-  payloadLocation: 'Local inspection area' | 'Shared library' | 'Pending';
+  payloadLocation: string;
 }
 
 export interface CloudWorkbookState {

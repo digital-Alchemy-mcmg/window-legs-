@@ -309,6 +309,11 @@ export default function App({ moduleRegistry = DEFAULT_MODULE_REGISTRY }: AppPro
     const runtime = snapshot.chambers[chamberId];
     const adapter = getChamberModuleAdapter(moduleRegistry, chamberId);
 
+    if (snapshot.workbook.connectionStatus !== 'connected') {
+      setState((prev) => approveChamber(prev, chamberId));
+      return;
+    }
+
     if (!adapter?.onOperatorDisposition) {
       setState((prev) => approveChamber(prev, chamberId));
       return;
@@ -336,9 +341,16 @@ export default function App({ moduleRegistry = DEFAULT_MODULE_REGISTRY }: AppPro
           );
           return;
         }
+        const verifiedPersistence =
+          Boolean(propagation?.ok) &&
+          propagation?.sharedLibraryPersisted === true &&
+          propagation?.readBackVerified === true &&
+          Boolean(propagation?.sharedLibraryReceiptId?.trim()) &&
+          Boolean(propagation?.sharedLibraryLocation?.trim());
+
         setState((prev) =>
           approveChamber(prev, chamberId, new Date(), {
-            propagation: propagation ?? undefined,
+            propagation: verifiedPersistence ? propagation! : undefined,
           })
         );
       })

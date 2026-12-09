@@ -216,6 +216,9 @@ export interface ChamberPropagationResult {
   ok: boolean;
   checkedInVersion?: string | null;
   sharedLibraryLocation?: string | null;
+  sharedLibraryPersisted?: boolean;
+  readBackVerified?: boolean;
+  sharedLibraryReceiptId?: string | null;
   propagatedTo?: ChamberId | null;
   errorMessage?: string;
 }
@@ -270,7 +273,7 @@ export interface ChamberEgressSnapshot {
   payload: unknown;
   humanPreview: ChamberOutputPreview | null;
   artifactLocation: string | null;
-  stagingStatus: 'none' | 'staged_local' | 'checked_in_shared';
+  stagingStatus: 'none' | 'staged_local' | 'approved_local' | 'checked_in_shared';
   provenance: ChamberProvenanceInfo | null;
   downstreamDestination: string | null;
 }

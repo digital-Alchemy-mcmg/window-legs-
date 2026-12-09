@@ -18,6 +18,103 @@ const RUNTIME_A_STORE_ROOT = path.resolve(ROOT_DIR, '.mara_runtime/a_store');
 const EXPECTED_A1_SHA256 = 'e77cf5153e32c6f703b3cc162f2011fb32e0df132cbe34de1ff1723dd0313d30';
 const EXPECTED_A3_SHA256 = '31f425394060cd7ed4731c56729efbbebd31a1057fe33ca8dba6ae5eb580f503';
 const EXPECTED_COMMON_SHA256 = '3a48436ba0197d8a159b3d4ba9e2cc53b4d869cf527dd030c954f39a9fee1939';
+const DECLARED_RUNTIME = 'Python 3.12.x standard library';
+
+function resolveConfiguredPythonExecutable(): string | null {
+  const candidates = [
+    process.env.MARA_PYTHON_312_BIN,
+    '/usr/local/bin/python3.12',
+    '/opt/python3.12/bin/python3.12',
+    '/usr/bin/python3.12',
+  ].filter((p): p is string => typeof p === 'string' && p.trim().length > 0);
+
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+interface PythonRuntimeProbe {
+  configuredExecutable: string | null;
+  sysExecutable: string | null;
+  pythonVersion: string | null;
+  versionInfo: [number, number, number] | null;
+  compatible: boolean;
+  error: string | null;
+}
+
+const PYTHON_RUNTIME_PROBE_SCRIPT = `
+import json, sys
+vi = [int(sys.version_info.major), int(sys.version_info.minor), int(sys.version_info.micro)]
+print(json.dumps({
+    "sysExecutable": sys.executable,
+    "versionInfo": vi,
+    "pythonVersion": f"Python {vi[0]}.{vi[1]}.{vi[2]}",
+    "compatible": (vi[0] == 3 and vi[1] == 12),
+}, ensure_ascii=False))
+`;
+
+async function probePythonRuntime(): Promise<PythonRuntimeProbe> {
+  const configuredExecutable = resolveConfiguredPythonExecutable();
+  if (!configuredExecutable) {
+    return {
+      configuredExecutable: null,
+      sysExecutable: null,
+      pythonVersion: null,
+      versionInfo: null,
+      compatible: false,
+      error: 'Configured Python 3.12 interpreter was not found (/usr/local/bin/python3.12, /opt/python3.12/bin/python3.12).',
+    };
+  }
+
+  try {
+    const { stdout } = await execFileAsync(configuredExecutable, ['-I', '-B', '-c', PYTHON_RUNTIME_PROBE_SCRIPT]);
+    const parsed = JSON.parse(stdout.trim()) as {
+      sysExecutable?: string;
+      versionInfo?: [number, number, number];
+      pythonVersion?: string;
+      compatible?: boolean;
+    };
+    const versionInfo =
+      Array.isArray(parsed.versionInfo) && parsed.versionInfo.length >= 3
+        ? ([Number(parsed.versionInfo[0]), Number(parsed.versionInfo[1]), Number(parsed.versionInfo[2])] as [
+            number,
+            number,
+            number,
+          ])
+        : null;
+    const compatible = Boolean(versionInfo && versionInfo[0] === 3 && versionInfo[1] === 12);
+    const sysExecutable = typeof parsed.sysExecutable === 'string' ? parsed.sysExecutable : configuredExecutable;
+    const pythonVersion =
+      typeof parsed.pythonVersion === 'string'
+        ? parsed.pythonVersion
+        : versionInfo
+        ? `Python ${versionInfo[0]}.${versionInfo[1]}.${versionInfo[2]}`
+        : null;
+
+    return {
+      configuredExecutable,
+      sysExecutable,
+      pythonVersion,
+      versionInfo,
+      compatible,
+      error: compatible
+        ? null
+        : `Incompatible Python runtime: expected Python 3.12.x, got ${pythonVersion ?? 'unknown'} (${sysExecutable})`,
+    };
+  } catch (err) {
+    return {
+      configuredExecutable,
+      sysExecutable: null,
+      pythonVersion: null,
+      versionInfo: null,
+      compatible: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
 
 function canonicalSort(value: unknown): unknown {
   if (Array.isArray(value)) {
@@ -51,20 +148,15 @@ function fileSha256(filePath: string): string | null {
   return crypto.createHash('sha256').update(buf).digest('hex');
 }
 
-async function getPythonVersion(): Promise<string | null> {
-  try {
-    const { stdout, stderr } = await execFileAsync('/usr/bin/python3', ['--version']);
-    const combined = `${stdout}${stderr}`.trim();
-    return combined || null;
-  } catch {
-    return null;
-  }
-}
-
 const PYTHON_BRIDGE_SCRIPT = `
 import json
 import sys
 from pathlib import Path
+
+if sys.version_info[:2] != (3, 12):
+    raise RuntimeError(
+        f"Incompatible Python runtime: expected Python 3.12.x, got {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro} ({sys.executable})"
+    )
 
 req = json.loads(sys.stdin.read())
 mara_a_dir = req["mara_a_dir"]
@@ -88,20 +180,23 @@ except Exception as exc:
     print(json.dumps({"ok": False, "errorType": type(exc).__name__, "message": str(exc)}, ensure_ascii=False))
 `;
 
-function runPythonA1(payload: {
-  search_params: unknown;
-  disk_id?: string;
-  cartridge_id?: string;
-  payload_id?: string;
-  assigned_agent_id?: string | null;
-}): Promise<{
+function runPythonA1(
+  pythonExecutable: string,
+  payload: {
+    search_params: unknown;
+    disk_id?: string;
+    cartridge_id?: string;
+    payload_id?: string;
+    assigned_agent_id?: string | null;
+  }
+): Promise<{
   ok: boolean;
   disk?: Record<string, unknown>;
   errorType?: string;
   message?: string;
 }> {
   return new Promise((resolve, reject) => {
-    const proc = spawn('/usr/bin/python3', ['-I', '-B', '-c', PYTHON_BRIDGE_SCRIPT], {
+    const proc = spawn(pythonExecutable, ['-I', '-B', '-c', PYTHON_BRIDGE_SCRIPT], {
       cwd: ROOT_DIR,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -154,6 +249,21 @@ const PYTHON_A3_STATUS_SCRIPT = `
 import json
 import sys
 
+vi = [int(sys.version_info.major), int(sys.version_info.minor), int(sys.version_info.micro)]
+if (vi[0], vi[1]) != (3, 12):
+    print(json.dumps({
+        "ok": False,
+        "runtimeCompatible": False,
+        "runtimeError": f"Incompatible Python runtime: expected Python 3.12.x, got Python {vi[0]}.{vi[1]}.{vi[2]} ({sys.executable})",
+        "sysExecutable": sys.executable,
+        "pythonVersion": f"Python {vi[0]}.{vi[1]}.{vi[2]}",
+        "pythonVersionInfo": vi,
+        "defaultScoutNamespaceUuidAvailable": False,
+        "defaultScoutNamespaceUuid": None,
+        "exportsVerified": False,
+    }, ensure_ascii=False))
+    sys.exit(0)
+
 req = json.loads(sys.stdin.read())
 mara_a_dir = req["mara_a_dir"]
 if mara_a_dir not in sys.path:
@@ -168,9 +278,13 @@ from a3.a3_evidence_processor import (
 
 print(json.dumps({
     "ok": True,
+    "runtimeCompatible": True,
+    "runtimeError": None,
+    "sysExecutable": sys.executable,
     "defaultScoutNamespaceUuidAvailable": bool(DEFAULT_SCOUT_NAMESPACE_UUID),
     "defaultScoutNamespaceUuid": DEFAULT_SCOUT_NAMESPACE_UUID,
-    "pythonVersionInfo": f"Python {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+    "pythonVersion": f"Python {vi[0]}.{vi[1]}.{vi[2]}",
+    "pythonVersionInfo": vi,
     "exportsVerified": all([
         callable(adapt_manual_submission_to_prepared_intake),
         callable(process_a3),
@@ -183,6 +297,15 @@ const PYTHON_A3_MANUAL_BRIDGE_SCRIPT = `
 import json
 import sys
 from pathlib import Path
+
+vi = [int(sys.version_info.major), int(sys.version_info.minor), int(sys.version_info.micro)]
+if (vi[0], vi[1]) != (3, 12):
+    print(json.dumps({
+        "ok": False,
+        "errorType": "IncompatiblePythonRuntime",
+        "message": f"Incompatible Python runtime: expected Python 3.12.x, got Python {vi[0]}.{vi[1]}.{vi[2]} ({sys.executable})",
+    }, ensure_ascii=False))
+    sys.exit(0)
 
 req = json.loads(sys.stdin.read())
 mara_a_dir = req["mara_a_dir"]
@@ -241,6 +364,11 @@ try:
 
     print(json.dumps({
         "ok": True,
+        "runtime": {
+            "sysExecutable": sys.executable,
+            "versionInfo": vi,
+            "pythonVersion": f"Python {vi[0]}.{vi[1]}.{vi[2]}",
+        },
         "store_dir": req["store_dir_rel"],
         "intake_ref": intake_ref,
         "intake": intake,
@@ -299,9 +427,13 @@ function validateStoreRefPath(ref: unknown, storeAbsPath: string, label: string)
   return refObj;
 }
 
-function runPythonJson(script: string, stdinPayload: Record<string, unknown>): Promise<Record<string, unknown>> {
+function runPythonJson(
+  pythonExecutable: string,
+  script: string,
+  stdinPayload: Record<string, unknown>
+): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
-    const proc = spawn('/usr/bin/python3', ['-I', '-B', '-c', script], {
+    const proc = spawn(pythonExecutable, ['-I', '-B', '-c', script], {
       cwd: ROOT_DIR,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -340,16 +472,19 @@ async function startServer() {
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/api/chambers/a1/status', async (_req, res) => {
-    const pythonVersion = await getPythonVersion();
+    const runtimeProbe = await probePythonRuntime();
     const a1Sha = fileSha256(A1_SCRIPT_PATH);
     const commonSha = fileSha256(COMMON_SCRIPT_PATH);
 
     res.json({
       modulePresent: fs.existsSync(A1_SCRIPT_PATH) && fs.existsSync(COMMON_SCRIPT_PATH),
       manifestPresent: fs.existsSync(MANIFEST_PATH),
-      pythonExecutable: pythonVersion ? '/usr/bin/python3' : null,
-      pythonVersion,
-      declaredRuntime: 'Python 3.12.x standard library',
+      pythonExecutable: runtimeProbe.sysExecutable,
+      pythonVersion: runtimeProbe.pythonVersion,
+      pythonVersionInfo: runtimeProbe.versionInfo,
+      runtimeCompatible: runtimeProbe.compatible,
+      runtimeError: runtimeProbe.error,
+      declaredRuntime: DECLARED_RUNTIME,
       sourceIntegrity: {
         a1ScriptSha256: a1Sha,
         a1ScriptMatched: a1Sha === EXPECTED_A1_SHA256,
@@ -362,14 +497,14 @@ async function startServer() {
   app.post('/api/chambers/a1/compile', async (req, res) => {
     const a1Sha = fileSha256(A1_SCRIPT_PATH);
     const commonSha = fileSha256(COMMON_SCRIPT_PATH);
-    const pythonVersion = await getPythonVersion();
+    const runtimeProbe = await probePythonRuntime();
 
     if (!fs.existsSync(A1_SCRIPT_PATH) || !fs.existsSync(COMMON_SCRIPT_PATH)) {
       res.status(503).json({
         ok: false,
         errorType: 'MissingModuleSource',
         message: 'Reconstructed A1 Python files were not found on disk.',
-        runtime: { pythonVersion, declaredRuntime: 'Python 3.12.x standard library' },
+        runtime: { pythonVersion: runtimeProbe.pythonVersion, declaredRuntime: DECLARED_RUNTIME },
       });
       return;
     }
@@ -379,17 +514,22 @@ async function startServer() {
         ok: false,
         errorType: 'SourceIntegrityMismatch',
         message: 'A1 Python source SHA-256 mismatch against INTEGRATION_MANIFEST.json.',
-        runtime: { pythonVersion, declaredRuntime: 'Python 3.12.x standard library', a1Sha, commonSha },
+        runtime: { pythonVersion: runtimeProbe.pythonVersion, declaredRuntime: DECLARED_RUNTIME, a1Sha, commonSha },
       });
       return;
     }
 
-    if (!pythonVersion) {
+    if (!runtimeProbe.compatible || !runtimeProbe.configuredExecutable) {
       res.status(503).json({
         ok: false,
-        errorType: 'RuntimeUnavailable',
-        message: 'Python interpreter (/usr/bin/python3) is unavailable.',
-        runtime: { pythonVersion: null, declaredRuntime: 'Python 3.12.x standard library' },
+        errorType: runtimeProbe.pythonVersion ? 'IncompatiblePythonRuntime' : 'RuntimeUnavailable',
+        message: runtimeProbe.error ?? 'Python 3.12 interpreter is unavailable.',
+        runtime: {
+          pythonExecutable: runtimeProbe.sysExecutable,
+          pythonVersion: runtimeProbe.pythonVersion,
+          pythonVersionInfo: runtimeProbe.versionInfo,
+          declaredRuntime: DECLARED_RUNTIME,
+        },
       });
       return;
     }
@@ -403,7 +543,7 @@ async function startServer() {
     };
 
     try {
-      const outcome = await runPythonA1({
+      const outcome = await runPythonA1(runtimeProbe.configuredExecutable, {
         search_params: body.search_params,
         disk_id: body.disk_id,
         cartridge_id: body.cartridge_id,
@@ -417,9 +557,10 @@ async function startServer() {
           errorType: outcome.errorType ?? 'A1CompilationError',
           message: outcome.message ?? 'A1 compilation failed.',
           runtime: {
-            pythonExecutable: '/usr/bin/python3',
-            pythonVersion,
-            declaredRuntime: 'Python 3.12.x standard library',
+            pythonExecutable: runtimeProbe.sysExecutable,
+            pythonVersion: runtimeProbe.pythonVersion,
+            pythonVersionInfo: runtimeProbe.versionInfo,
+            declaredRuntime: DECLARED_RUNTIME,
             a1ScriptMatched: true,
             commonScriptMatched: true,
           },
@@ -434,9 +575,10 @@ async function startServer() {
         ok: true,
         disk: outcome.disk,
         runtime: {
-          pythonExecutable: '/usr/bin/python3',
-          pythonVersion,
-          declaredRuntime: 'Python 3.12.x standard library',
+          pythonExecutable: runtimeProbe.sysExecutable,
+          pythonVersion: runtimeProbe.pythonVersion,
+          pythonVersionInfo: runtimeProbe.versionInfo,
+          declaredRuntime: DECLARED_RUNTIME,
           a1ScriptSha256: a1Sha,
           commonScriptSha256: commonSha,
           a1ScriptMatched: true,
@@ -450,16 +592,17 @@ async function startServer() {
         errorType: 'PythonExecutionError',
         message: err instanceof Error ? err.message : String(err),
         runtime: {
-          pythonExecutable: '/usr/bin/python3',
-          pythonVersion,
-          declaredRuntime: 'Python 3.12.x standard library',
+          pythonExecutable: runtimeProbe.sysExecutable,
+          pythonVersion: runtimeProbe.pythonVersion,
+          pythonVersionInfo: runtimeProbe.versionInfo,
+          declaredRuntime: DECLARED_RUNTIME,
         },
       });
     }
   });
 
   app.get('/api/chambers/a3/status', async (_req, res) => {
-    const pythonVersion = await getPythonVersion();
+    const runtimeProbe = await probePythonRuntime();
     const a3Sha = fileSha256(A3_SCRIPT_PATH);
     const commonSha = fileSha256(COMMON_SCRIPT_PATH);
     const modulePresent = fs.existsSync(A3_SCRIPT_PATH) && fs.existsSync(COMMON_SCRIPT_PATH);
@@ -469,23 +612,43 @@ async function startServer() {
     let defaultScoutNamespaceUuidAvailable = false;
     let defaultScoutNamespaceUuid: string | null = null;
     let exportsVerified = false;
-    let pythonProbeVersion: string | null = pythonVersion;
+    let pythonExecutable: string | null = runtimeProbe.sysExecutable;
+    let pythonVersion: string | null = runtimeProbe.pythonVersion;
+    let pythonVersionInfo: [number, number, number] | null = runtimeProbe.versionInfo;
+    let runtimeCompatible = runtimeProbe.compatible;
+    let runtimeError: string | null = runtimeProbe.error;
 
-    if (modulePresent && a3ScriptMatched && commonScriptMatched && pythonVersion) {
+    if (modulePresent && a3ScriptMatched && commonScriptMatched && runtimeProbe.configuredExecutable) {
       try {
-        const probe = await runPythonJson(PYTHON_A3_STATUS_SCRIPT, { mara_a_dir: MARA_A_DIR });
+        const probe = await runPythonJson(runtimeProbe.configuredExecutable, PYTHON_A3_STATUS_SCRIPT, {
+          mara_a_dir: MARA_A_DIR,
+        });
+        if (typeof probe.sysExecutable === 'string') {
+          pythonExecutable = probe.sysExecutable;
+        }
+        if (typeof probe.pythonVersion === 'string') {
+          pythonVersion = probe.pythonVersion;
+        }
+        if (Array.isArray(probe.pythonVersionInfo) && probe.pythonVersionInfo.length >= 3) {
+          pythonVersionInfo = [
+            Number(probe.pythonVersionInfo[0]),
+            Number(probe.pythonVersionInfo[1]),
+            Number(probe.pythonVersionInfo[2]),
+          ];
+        }
+        runtimeCompatible = Boolean(probe.runtimeCompatible);
+        runtimeError = typeof probe.runtimeError === 'string' ? probe.runtimeError : null;
         defaultScoutNamespaceUuidAvailable = Boolean(probe.defaultScoutNamespaceUuidAvailable);
         defaultScoutNamespaceUuid =
           typeof probe.defaultScoutNamespaceUuid === 'string'
             ? probe.defaultScoutNamespaceUuid
             : null;
         exportsVerified = Boolean(probe.exportsVerified);
-        if (typeof probe.pythonVersionInfo === 'string') {
-          pythonProbeVersion = probe.pythonVersionInfo;
-        }
-      } catch {
+      } catch (err) {
         defaultScoutNamespaceUuidAvailable = false;
         exportsVerified = false;
+        runtimeCompatible = false;
+        runtimeError = err instanceof Error ? err.message : String(err);
       }
     }
 
@@ -493,16 +656,21 @@ async function startServer() {
       modulePresent &&
       a3ScriptMatched &&
       commonScriptMatched &&
-      Boolean(pythonProbeVersion) &&
+      runtimeCompatible &&
+      Boolean(pythonExecutable) &&
+      Boolean(pythonVersion) &&
       defaultScoutNamespaceUuidAvailable &&
       exportsVerified;
 
     res.json({
       ok,
       modulePresent,
-      pythonExecutable: pythonProbeVersion ? '/usr/bin/python3' : null,
-      pythonVersion: pythonProbeVersion,
-      declaredRuntime: 'Python 3.12.x standard library',
+      pythonExecutable,
+      pythonVersion,
+      pythonVersionInfo,
+      runtimeCompatible,
+      runtimeError,
+      declaredRuntime: DECLARED_RUNTIME,
       defaultScoutNamespaceUuidAvailable,
       defaultScoutNamespaceUuid,
       sourceIntegrity: {
@@ -526,7 +694,7 @@ async function startServer() {
   app.post('/api/chambers/a3/manual-submit', async (req, res) => {
     const a3Sha = fileSha256(A3_SCRIPT_PATH);
     const commonSha = fileSha256(COMMON_SCRIPT_PATH);
-    const pythonVersion = await getPythonVersion();
+    const runtimeProbe = await probePythonRuntime();
 
     if (!fs.existsSync(A3_SCRIPT_PATH) || !fs.existsSync(COMMON_SCRIPT_PATH)) {
       res.status(503).json({
@@ -546,11 +714,11 @@ async function startServer() {
       return;
     }
 
-    if (!pythonVersion) {
+    if (!runtimeProbe.compatible || !runtimeProbe.configuredExecutable) {
       res.status(503).json({
         ok: false,
-        errorType: 'RuntimeUnavailable',
-        message: 'Python interpreter (/usr/bin/python3) is unavailable.',
+        errorType: runtimeProbe.pythonVersion ? 'IncompatiblePythonRuntime' : 'RuntimeUnavailable',
+        message: runtimeProbe.error ?? 'Python 3.12 interpreter is unavailable.',
       });
       return;
     }
@@ -593,25 +761,31 @@ async function startServer() {
         : `OP-MAN-${crypto.randomUUID().slice(0, 8)}`;
 
     try {
-      const outcome = await runPythonJson(PYTHON_A3_MANUAL_BRIDGE_SCRIPT, {
-        mara_a_dir: MARA_A_DIR,
-        store_dir: resolvedStore.absPath,
-        store_dir_rel: resolvedStore.relPath,
-        raw_posting: body.raw_posting ?? null,
-        company: body.company ?? null,
-        title: body.title ?? null,
-        location: body.location ?? null,
-        pay: body.pay ?? null,
-        source_url: body.source_url ?? null,
-        run_id: body.run_id ?? null,
-        submission_id: body.submission_id ?? null,
-        operation_id: operationId,
-        prior_a3_ref: priorA3Ref,
-        intake_ref: intakeRef,
-      });
+      const outcome = await runPythonJson(
+        runtimeProbe.configuredExecutable,
+        PYTHON_A3_MANUAL_BRIDGE_SCRIPT,
+        {
+          mara_a_dir: MARA_A_DIR,
+          store_dir: resolvedStore.absPath,
+          store_dir_rel: resolvedStore.relPath,
+          raw_posting: body.raw_posting ?? null,
+          company: body.company ?? null,
+          title: body.title ?? null,
+          location: body.location ?? null,
+          pay: body.pay ?? null,
+          source_url: body.source_url ?? null,
+          run_id: body.run_id ?? null,
+          submission_id: body.submission_id ?? null,
+          operation_id: operationId,
+          prior_a3_ref: priorA3Ref,
+          intake_ref: intakeRef,
+        }
+      );
 
       if (!outcome.ok) {
-        res.status(400).json({
+        const statusCode =
+          outcome.errorType === 'IncompatiblePythonRuntime' ? 503 : 400;
+        res.status(statusCode).json({
           ok: false,
           errorType: typeof outcome.errorType === 'string' ? outcome.errorType : 'A3ProcessingError',
           message: typeof outcome.message === 'string' ? outcome.message : 'A3 manual submission failed.',

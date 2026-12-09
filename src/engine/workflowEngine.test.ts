@@ -206,8 +206,11 @@ test('Start with Scout cauterizes A1/A2, opens blank A3 Manual Job Ingress, and 
   state = setA3ServerStatus(state, {
     ok: true,
     modulePresent: true,
-    pythonExecutable: '/usr/bin/python3',
-    pythonVersion: 'Python 3.11.2',
+    pythonExecutable: '/usr/local/bin/python3.12',
+    pythonVersion: 'Python 3.12.16',
+    pythonVersionInfo: [3, 12, 16],
+    runtimeCompatible: true,
+    runtimeError: null,
     declaredRuntime: 'Python 3.12.x standard library',
     defaultScoutNamespaceUuidAvailable: true,
     defaultScoutNamespaceUuid: '6ba7b810-9dad-11d1-80b4-00c04fd430c8',
@@ -236,7 +239,44 @@ test('Start with Scout cauterizes A1/A2, opens blank A3 Manual Job Ingress, and 
   assert.equal(getChamberStatusText(state, 'A3'), 'Ready to start');
   assert.equal(canStartChamber(state, 'A3', { adapter: DEFAULT_MODULE_REGISTRY.A3 }), true);
 
-  state = approveChamber(runAndComplete(state, 'A3'), 'A3');
+  // Incompatible Python runtime (e.g. 3.11.2) must block A3 Start
+  const incompatibleState = setA3ServerStatus(state, {
+    ...state.a3ServerStatus!,
+    ok: false,
+    pythonExecutable: '/usr/bin/python3',
+    pythonVersion: 'Python 3.11.2',
+    pythonVersionInfo: [3, 11, 2],
+    runtimeCompatible: false,
+    runtimeError: 'Incompatible Python runtime: expected Python 3.12.x, got Python 3.11.2',
+  });
+  assert.equal(canStartChamber(incompatibleState, 'A3', { adapter: DEFAULT_MODULE_REGISTRY.A3 }), false);
+
+  // Approve A3 locally while shared library is disconnected -> retains local state without false check-in
+  state = beginChamberRun(state, 'A3', {
+    moduleMeta: {
+      moduleId: 'a3.a3_evidence_processor',
+      moduleName: 'MARA A3 Evidence Processor (Python)',
+      moduleVersion: 'SCOUT_MANUAL_SUBMISSION_v1',
+      executionMode: 'live_module',
+    },
+  });
+  state = completeChamberRun(state, 'A3', {
+    result: {
+      artifactId: 'RCP-A3-test1234',
+      artifactVersion: 'OPERATOR_SUPPLIED_TEXT (uuid1234)',
+      schemaOrFormat: 'SCOUT_TRAVELING_ENVELOPE_v1',
+      artifactLocation: '.mara_runtime/a_store/manual-test (staged downstairs — not approved)',
+      payload: { ok: true },
+    },
+  });
+  state = approveChamber(state, 'A3');
+  assert.equal(state.chambers.A3.status, 'approved');
+  assert.equal(state.chambers.A3.checkInStatus, 'approved_local_not_checked_in');
+  assert.equal(state.chambers.A3.egress?.stagingStatus, 'approved_local');
+  assert.match(state.chambers.A3.egress?.artifactLocation ?? '', /^\.mara_runtime\/a_store\/manual-test/);
+  assert.doesNotMatch(state.chambers.A3.egress?.artifactLocation ?? '', /^Shared library/);
+  assert.equal(state.workbook.latestApprovedCheckIn, 'None — shared library not connected');
+  assert.match(state.workbook.agentOperations[0].receipt, /no check-in receipt/);
   assert.equal(state.expandedFlow, 'A');
   assert.equal(state.selectedChamberByFlow.A, 'A4');
   assert.equal(getChamberStatusText(state, 'A4', null), 'Not connected');
@@ -362,13 +402,53 @@ test('universal module lifecycle tracks events, module-supplied progress, verifi
   assert.equal(canApproveChamber(liveState, 'B1'), true);
   assert.equal(liveState.chambers.B1.egress?.stagingStatus, 'staged_local');
 
-  // Approve promotes staged output to shared library and propagates downstream
+  // Approve with disconnected workbook retains local approval only (no false shared-library check-in)
   liveState = approveChamber(liveState, 'B1');
   assert.equal(liveState.chambers.B1.status, 'approved');
-  assert.equal(liveState.chambers.B1.egress?.stagingStatus, 'checked_in_shared');
-  assert.equal(liveState.chambers.B1.checkInStatus, 'checked_in');
+  assert.equal(liveState.chambers.B1.egress?.stagingStatus, 'approved_local');
+  assert.equal(liveState.chambers.B1.checkInStatus, 'approved_local_not_checked_in');
   assert.equal(liveState.chambers.B1.attemptHistory[1].operatorDisposition, 'approved');
   assert.equal(liveState.chambers.B2.status, 'ready');
+  assert.match(liveState.workbook.agentOperations[0].receipt, /no check-in receipt/);
+
+  // Only connected workbook + verified persistence + read-back proof promotes to checked_in_shared
+  const connectedState = {
+    ...liveState,
+    workbook: { ...liveState.workbook, connectionStatus: 'connected' as const },
+    chambers: {
+      ...liveState.chambers,
+      B2: {
+        ...liveState.chambers.B2,
+        status: 'awaiting_approval' as const,
+        moduleExecuted: true,
+        hasLocalPayload: true,
+        egress: {
+          artifactId: 'ART-B2-01',
+          artifactVersion: 'v1.0',
+          schemaOrFormat: 'mara.b2',
+          payload: { ok: true },
+          humanPreview: null,
+          artifactLocation: 'Local inspection workspace (unapproved)',
+          stagingStatus: 'staged_local' as const,
+          provenance: null,
+          downstreamDestination: 'B3',
+        },
+      },
+    },
+  };
+  const checkedInState = approveChamber(connectedState, 'B2', new Date(), {
+    propagation: {
+      ok: true,
+      sharedLibraryPersisted: true,
+      readBackVerified: true,
+      sharedLibraryReceiptId: 'SL-RCP-9001',
+      sharedLibraryLocation: 'shared://mara/B2/ART-B2-01',
+    },
+  });
+  assert.equal(checkedInState.chambers.B2.egress?.stagingStatus, 'checked_in_shared');
+  assert.equal(checkedInState.chambers.B2.checkInStatus, 'checked_in');
+  assert.equal(checkedInState.chambers.B2.egress?.artifactLocation, 'shared://mara/B2/ART-B2-01');
+  assert.match(checkedInState.workbook.latestApprovedCheckIn, /SL-RCP-9001/);
 });
 
 test('A3 submission preserves verbatim raw_posting, carries null omitted fields, reuses prior_a3_ref on Retry, and keeps A4-C5 disabled', () => {
@@ -376,8 +456,11 @@ test('A3 submission preserves verbatim raw_posting, carries null omitted fields,
   state = setA3ServerStatus(state, {
     ok: true,
     modulePresent: true,
-    pythonExecutable: '/usr/bin/python3',
-    pythonVersion: 'Python 3.11.2',
+    pythonExecutable: '/usr/local/bin/python3.12',
+    pythonVersion: 'Python 3.12.16',
+    pythonVersionInfo: [3, 12, 16],
+    runtimeCompatible: true,
+    runtimeError: null,
     declaredRuntime: 'Python 3.12.x standard library',
     defaultScoutNamespaceUuidAvailable: true,
     defaultScoutNamespaceUuid: '6ba7b810-9dad-11d1-80b4-00c04fd430c8',

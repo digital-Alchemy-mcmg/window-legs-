@@ -126,7 +126,9 @@ export function ChamberWorkspace({
                   ·
                 </span>
                 <span className="font-mono text-[13px] font-medium text-slate-700">
-                  Checked in {runtime.approvedVersion}
+                  {runtime.checkInStatus === 'checked_in'
+                    ? `Checked in ${runtime.approvedVersion}`
+                    : `Approved locally ${runtime.approvedVersion} (shared library not connected)`}
                 </span>
               </>
             )}

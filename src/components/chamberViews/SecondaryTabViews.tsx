@@ -2,8 +2,10 @@ import { useEffect, useState } from 'react';
 import { Check, Copy, Download } from 'lucide-react';
 import { CHAMBER_DEFINITIONS } from '../../data/workflowStructure';
 import {
+  DEFAULT_MODULE_REGISTRY,
   buildChamberDependencies,
   buildChamberInputSubmission,
+  getChamberModuleAdapter,
   resolveExecutionMode,
 } from '../../engine/moduleRegistry';
 import { ALL_CHAMBER_IDS, getChamberStatusText } from '../../engine/workflowEngine';
@@ -67,7 +69,8 @@ function getDownstreamGateStatus(state: WorkflowState, chamberId: ChamberId): st
   }
   const nextId = ALL_CHAMBER_IDS[idx + 1];
   const nextRuntime = state.chambers[nextId];
-  return `${nextId} ${CHAMBER_DEFINITIONS[nextId].name}: ${getChamberStatusText(state, nextId)} (${nextRuntime.status})`;
+  const nextAdapter = getChamberModuleAdapter(DEFAULT_MODULE_REGISTRY, nextId);
+  return `${nextId} ${CHAMBER_DEFINITIONS[nextId].name}: ${getChamberStatusText(state, nextId, nextAdapter)} (${nextRuntime.status})`;
 }
 
 export function SecondaryTabViews({
@@ -512,7 +515,9 @@ export function SecondaryTabViews({
 
     const stagingLabel =
       egress?.stagingStatus === 'checked_in_shared'
-        ? 'Approved & checked into shared library'
+        ? 'Approved & checked into shared library (verified)'
+        : egress?.stagingStatus === 'approved_local'
+        ? 'Approved locally — Shared library not connected (not checked in)'
         : egress?.stagingStatus === 'staged_local'
         ? 'Staged downstairs (not approved)'
         : 'None — no output staged';
@@ -817,9 +822,9 @@ export function SecondaryTabViews({
                 key={dep.id}
                 className="flex items-start justify-between gap-3 border-b border-slate-200 pb-2 last:border-b-0 last:pb-0"
               >
-                <div>
+                <div className="min-w-0 flex-1">
                   <div className="font-semibold text-slate-950">{dep.name}</div>
-                  <div className="text-slate-700">{dep.detail}</div>
+                  <div className="text-slate-700 [overflow-wrap:anywhere]">{dep.detail}</div>
                 </div>
                 <span
                   className={`shrink-0 font-mono text-xs font-semibold uppercase ${
@@ -847,6 +852,29 @@ export function SecondaryTabViews({
               Live A3 Bridge Status (GET /api/chambers/a3/status)
             </h4>
             <dl className="mt-3 space-y-2 text-[13px]">
+              <div className="flex justify-between gap-4 border-b border-slate-200 pb-1.5">
+                <dt className="font-medium text-slate-700">Configured Python runtime (sys.executable)</dt>
+                <dd className="font-mono text-slate-950">
+                  {effectiveA3Status.pythonExecutable ?? 'Unavailable'}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-4 border-b border-slate-200 pb-1.5">
+                <dt className="font-medium text-slate-700">Python version &amp; sys.version_info</dt>
+                <dd className="font-mono text-slate-950">
+                  {effectiveA3Status.pythonVersion ?? 'Unavailable'}
+                  {Array.isArray(effectiveA3Status.pythonVersionInfo)
+                    ? ` · (${effectiveA3Status.pythonVersionInfo.join(', ')})`
+                    : ''}
+                  {' · '}
+                  {effectiveA3Status.runtimeCompatible ? 'Matches 3.12.x' : 'Incompatible'}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-4 border-b border-slate-200 pb-1.5">
+                <dt className="font-medium text-slate-700">Declared runtime requirement</dt>
+                <dd className="font-mono text-slate-950">
+                  {effectiveA3Status.declaredRuntime}
+                </dd>
+              </div>
               <div className="flex justify-between gap-4 border-b border-slate-200 pb-1.5">
                 <dt className="font-medium text-slate-700">a3_evidence_processor.py SHA-256</dt>
                 <dd className="font-mono text-slate-950">
@@ -912,7 +940,9 @@ export function SecondaryTabViews({
 
   const localPayloadLabel =
     runtime.checkInStatus === 'checked_in' && runtime.hasLocalPayload
-      ? 'Checked into shared library'
+      ? 'Checked into shared library (verified)'
+      : runtime.status === 'approved' && runtime.hasLocalPayload
+      ? runtime.egress?.artifactLocation ?? 'Approved locally (local artifact store)'
       : runtime.hasLocalPayload
       ? 'Staged downstairs (unapproved)'
       : 'None';
@@ -920,6 +950,8 @@ export function SecondaryTabViews({
   const checkInLabel =
     runtime.checkInStatus === 'checked_in'
       ? `Checked in (${runtime.approvedVersion ?? 'approved'})`
+      : runtime.checkInStatus === 'approved_local_not_checked_in'
+      ? 'Not checked in — shared library not connected (local approval preserved)'
       : runtime.checkInStatus === 'checkin_failed'
       ? 'Check-in failed'
       : runtime.checkInStatus === 'bypassed'

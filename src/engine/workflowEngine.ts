@@ -190,7 +190,12 @@ export function hasManualJobIngress(state: WorkflowState): boolean {
 }
 
 export function isA3BridgeReady(state: WorkflowState): boolean {
-  return Boolean(state.a3ServerStatus?.ok);
+  const s = state.a3ServerStatus;
+  if (!s?.ok) return false;
+  if (typeof s.runtimeCompatible === 'boolean') {
+    return s.runtimeCompatible;
+  }
+  return Boolean(s.pythonVersion?.startsWith('Python 3.12.'));
 }
 
 export function canAdmitPosting(state: WorkflowState): boolean {
@@ -1175,7 +1180,9 @@ export function completeChamberRun(
           chamberId,
           runner: runnerLabel,
           receipt,
-          payloadLocation: hasLocalPayload ? 'Local inspection area' : 'Pending',
+          payloadLocation: hasLocalPayload
+            ? egress?.artifactLocation ?? 'Local inspection area'
+            : 'Pending',
         },
         ...state.workbook.agentOperations,
       ],
@@ -1383,6 +1390,22 @@ export function failChamberCheckIn(
   };
 }
 
+function toLocalApprovedArtifactLocation(location: string | null | undefined): string {
+  if (!location || !location.trim()) {
+    return 'Local artifact store (approved locally; shared library not connected)';
+  }
+  if (location.includes('(staged downstairs — not approved)')) {
+    return location.replace(
+      '(staged downstairs — not approved)',
+      '(approved locally — shared library not connected)'
+    );
+  }
+  if (location.includes('shared library not connected')) {
+    return location;
+  }
+  return `${location} (approved locally — shared library not connected)`;
+}
+
 export function approveChamber(
   state: WorkflowState,
   chamberId: ChamberId,
@@ -1396,9 +1419,18 @@ export function approveChamber(
   const current = state.chambers[chamberId];
   const timestamp = formatUtcTimestamp(now);
   const def = CHAMBER_DEFINITIONS[chamberId];
+  const propagation = options?.propagation;
+
+  const sharedLibraryCheckInConfirmed =
+    state.workbook.connectionStatus === 'connected' &&
+    Boolean(propagation?.ok) &&
+    propagation?.sharedLibraryPersisted === true &&
+    propagation?.readBackVerified === true &&
+    Boolean(propagation?.sharedLibraryReceiptId?.trim()) &&
+    Boolean(propagation?.sharedLibraryLocation?.trim());
 
   const version =
-    options?.propagation?.checkedInVersion ??
+    (sharedLibraryCheckInConfirmed ? propagation?.checkedInVersion : null) ??
     current.egress?.artifactVersion ??
     (current.usedCorrectedInput
       ? `v${current.runCount}.1-verified`
@@ -1406,20 +1438,28 @@ export function approveChamber(
 
   const idx = ALL_CHAMBER_IDS.indexOf(chamberId);
   const nextChamberId =
-    options?.propagation?.propagatedTo !== undefined
-      ? options.propagation.propagatedTo
+    propagation?.propagatedTo !== undefined
+      ? propagation.propagatedTo
       : idx >= 0 && idx < ALL_CHAMBER_IDS.length - 1
       ? ALL_CHAMBER_IDS[idx + 1]
       : null;
 
+  const retainedLocalLocation = current.hasLocalPayload
+    ? toLocalApprovedArtifactLocation(current.egress?.artifactLocation)
+    : current.egress?.artifactLocation ?? null;
+
   const updatedEgress: ChamberEgressSnapshot | null = current.egress
-    ? {
-        ...current.egress,
-        stagingStatus: 'checked_in_shared',
-        artifactLocation:
-          options?.propagation?.sharedLibraryLocation ??
-          'Shared library (checked in)',
-      }
+    ? sharedLibraryCheckInConfirmed
+      ? {
+          ...current.egress,
+          stagingStatus: 'checked_in_shared',
+          artifactLocation: propagation!.sharedLibraryLocation!,
+        }
+      : {
+          ...current.egress,
+          stagingStatus: 'approved_local',
+          artifactLocation: retainedLocalLocation,
+        }
     : null;
 
   const updatedHistory = current.attemptHistory.map((item) =>
@@ -1440,7 +1480,9 @@ export function approveChamber(
       status: 'approved',
       approvedVersion: version,
       approvalDisposition: 'approved',
-      checkInStatus: 'checked_in',
+      checkInStatus: sharedLibraryCheckInConfirmed
+        ? 'checked_in'
+        : 'approved_local_not_checked_in',
       lastError: null,
       egress: updatedEgress,
       attemptHistory: updatedHistory,
@@ -1467,6 +1509,22 @@ export function approveChamber(
       ? `${current.processing.moduleId}@${current.processing.moduleVersion}`
       : 'unconnected';
 
+  const latestCheckIn = sharedLibraryCheckInConfirmed
+    ? `${chamberId} ${def.name} (${version}) · receipt ${propagation!.sharedLibraryReceiptId} at ${timestamp}`
+    : state.workbook.latestApprovedCheckIn === 'None'
+    ? 'None — shared library not connected'
+    : state.workbook.latestApprovedCheckIn;
+
+  const agentReceipt = sharedLibraryCheckInConfirmed
+    ? `Checked in (${version}) · receipt ${propagation!.sharedLibraryReceiptId}`
+    : current.moduleExecuted
+    ? `Approved locally (${version}) — shared library not connected (no check-in receipt)`
+    : `Approved gate locally (${version}) — shared library not connected (no check-in receipt)`;
+
+  const agentPayloadLocation = sharedLibraryCheckInConfirmed
+    ? propagation!.sharedLibraryLocation!
+    : retainedLocalLocation ?? 'Pending';
+
   return {
     ...state,
     clockTick: state.clockTick + 1,
@@ -1488,15 +1546,17 @@ export function approveChamber(
           : nextChamberId
           ? `Idle — ${nextChamberId} ready`
           : 'Flow C released',
-      latestApprovedCheckIn: `${chamberId} ${def.name} (${version}) at ${timestamp}`,
+      latestApprovedCheckIn: latestCheckIn,
       controlLevers: [
         {
           id: `CL-${state.clockTick}`,
           timestamp,
           chamberId,
-          action: current.moduleExecuted
-            ? `Approved ${chamberId} (${def.outputLabel})`
-            : `Approved ${chamberId} gate (unconnected)`,
+          action: sharedLibraryCheckInConfirmed
+            ? `Approved & checked in ${chamberId} (${def.outputLabel})`
+            : current.moduleExecuted
+            ? `Approved ${chamberId} locally (shared library not connected)`
+            : `Approved ${chamberId} gate locally (unconnected)`,
           gateStatus: nextChamberId ? `Advanced gate -> ${nextChamberId}` : 'C5 Released',
           version,
         },
@@ -1508,10 +1568,8 @@ export function approveChamber(
           timestamp,
           chamberId,
           runner: runnerLabel,
-          receipt: current.moduleExecuted
-            ? `Checked in (${version})`
-            : `Gate checked in without module artifact (${version})`,
-          payloadLocation: current.hasLocalPayload ? 'Shared library' : 'Pending',
+          receipt: agentReceipt,
+          payloadLocation: agentPayloadLocation,
         },
         ...state.workbook.agentOperations,
       ],
