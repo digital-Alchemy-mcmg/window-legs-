@@ -199,7 +199,9 @@ export function ChamberWorkspace({
           }`}
         >
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>{runtime.lastError}</span>
+          {chamberId === 'A4' && runtime.verification?.blockers.length ? (
+            <ul className="list-disc pl-4">{runtime.verification.blockers.map((failure, index) => <li key={index}>{failure}</li>)}</ul>
+          ) : <span>{runtime.lastError}</span>}
         </div>
       )}
 

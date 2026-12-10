@@ -31,6 +31,41 @@ import {
 import { DEFAULT_MODULE_REGISTRY, buildChamberInputSubmission } from './moduleRegistry.ts';
 import { DEMO_VOYANT_URL, SYNTHETIC_POSTING } from '../data/syntheticWorkflow.ts';
 
+test('A4 gates on approved persisted manual A3 and verified 3.12; ready stays local, blocked stays held, A5 stays disconnected', () => {
+  let state = createInitialState('scout');
+  const adapter = DEFAULT_MODULE_REGISTRY.A4;
+  const matched = [1, 2, 3].map((i) => ({ path: String(i), sha256: 'digest', matched: true }));
+  state = { ...state, a4ServerStatus: { ok: true, runtimeCompatible: true, runtimeError: null,
+    pythonVersion: 'Python 3.12.3', pythonExecutable: '/usr/bin/python3.12', sourceIntegrity: matched,
+    upstreamChamber: { A3: 'Required (OPERATOR_SUPPLIED_TEXT)' }, downstreamChamber: { A5: 'Not connected' } },
+    chambers: { ...state.chambers, A4: { ...state.chambers.A4, status: 'ready' } } };
+  assert.equal(canStartChamber(state, 'A4', { adapter }), false);
+  const a3 = state.chambers.A3;
+  state = { ...state, chambers: { ...state.chambers, A3: { ...a3, status: 'approved',
+    checkInStatus: 'approved_local_not_checked_in', egress: { ...a3.egress!, payload: { store_dir: 'persisted',
+      intake_ref: { artifact_id: 'intake' }, a3_result: { ingress_mode: 'OPERATOR_SUPPLIED_TEXT' } } } } } };
+  assert.equal(canStartChamber(state, 'A4', { adapter }), true);
+  assert.equal(canStartChamber({ ...state, a4ServerStatus: null }, 'A4', { adapter }), false);
+  const started = beginChamberRun(state, 'A4', { moduleMeta: { moduleId: 'a4', moduleName: 'A4', moduleVersion: '1', executionMode: 'live_module' } });
+  assert.equal(started.chambers.A4.status, 'running');
+  const result = { runId: started.chambers.A4.activeRunId!, attemptNumber: 1, completedAt: new Date().toISOString(),
+    artifactId: 'SUB-A4-test', artifactVersion: '1', schemaOrFormat: 'SCOUT_A4_SUBMISSION_v1' };
+  const blocked = completeChamberRun(started, 'A4', { result: { ...result, payload: { a4_result: { status: 'BLOCKED' } },
+    verification: { disposition: 'held', independentVerificationStatus: 'not_verified', receipt: null, blockers: ['verbatim failure'], checks: [] } } });
+  assert.equal(getChamberStatusText(blocked, 'A4', adapter), 'Held — Verification defect');
+  assert.equal(blocked.chambers.A4.lastError, 'verbatim failure');
+  assert.equal(canApproveChamber(blocked, 'A4'), false);
+  const ready = completeChamberRun(started, 'A4', { result: { ...result, payload: { a4_result: { status: 'READY_FOR_A5' } } } });
+  assert.equal(ready.chambers.A4.status, 'awaiting_approval');
+  assert.equal(canApproveChamber(ready, 'A4'), true);
+  const approved = approveChamber(ready, 'A4');
+  assert.equal(approved.chambers.A4.checkInStatus, 'approved_local_not_checked_in');
+  assert.equal(approved.selectedChamberByFlow.A, 'A5');
+  assert.equal(getChamberStatusText(approved, 'A5', null), 'Not connected');
+  assert.equal(canStartChamber(approved, 'A5', { adapter: null }), false);
+});
+
+
 function runAndComplete(
   state: ReturnType<typeof createInitialState>,
   chamberId: Parameters<typeof beginChamberRun>[1],

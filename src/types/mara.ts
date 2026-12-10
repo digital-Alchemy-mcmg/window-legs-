@@ -166,6 +166,17 @@ export interface A3ServerStatus {
   };
 }
 
+export interface A4ServerStatus {
+  ok: boolean;
+  pythonExecutable: string | null;
+  pythonVersion: string | null;
+  runtimeCompatible: boolean;
+  runtimeError: string | null;
+  sourceIntegrity: Array<{ path: string; sha256: string | null; matched: boolean }>;
+  upstreamChamber: { A3: string };
+  downstreamChamber: { A5: string };
+}
+
 export interface ChamberRuntime {
   id: ChamberId;
   status: ChamberStatus;
@@ -248,6 +259,7 @@ export interface WorkflowState {
   scoutCriteria: ScoutSearchCriteria;
   manualJobIngressDraft: ManualJobIngressDraft;
   a3ServerStatus: A3ServerStatus | null;
+  a4ServerStatus: A4ServerStatus | null;
   voyant: VoyantSessionState;
   disapproveDraft: string;
   isDisapproveOpen: boolean;
