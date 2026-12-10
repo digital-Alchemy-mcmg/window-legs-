@@ -29,7 +29,8 @@ export function WorkbookStrip({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2 text-[13px] font-semibold text-slate-900">
             <Cloud className="h-4 w-4 text-blue-900" aria-hidden="true" />
-            <span>Upstairs · Cloud Workbook &amp; Shared Library</span>
+            <span>Upstairs · digital-Alchemy-mcmg/mara-upstairs-store</span>
+            {workbook.a3UpstairsStatus && <span role="status">A3: {workbook.a3UpstairsStatus}</span>}
             <span className="text-slate-400" aria-hidden="true">
               ·
             </span>

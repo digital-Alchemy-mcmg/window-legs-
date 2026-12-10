@@ -163,6 +163,15 @@ export interface A3ManualSuccessResponse {
   envelope: A3EnvelopeRecord;
 }
 
+// The one-use check-in key stays outside copied/downloaded egress artifacts.
+const a3CheckInKeys = new WeakMap<object, string>();
+export function consumeA3CheckInKey(payload: unknown): string | undefined {
+  if (!payload || typeof payload !== 'object') return undefined;
+  const key = a3CheckInKeys.get(payload);
+  a3CheckInKeys.delete(payload);
+  return key;
+}
+
 interface A3ManualErrorResponse {
   ok: false;
   errorType?: string;
@@ -331,7 +340,8 @@ export const a3ModuleAdapter: ChamberModuleAdapter = {
           return;
         }
 
-        const success = data as A3ManualSuccessResponse;
+        const { checkInKey, ...success } = data as A3ManualSuccessResponse & { checkInKey?: string };
+        if (typeof checkInKey === 'string') a3CheckInKeys.set(success, checkInKey);
         const obs = success.sidecar.observations[0];
         const preserved = obs.preserved_parsed_payload;
         const clientSha = await sha256HexUtf8(payload.raw_posting);

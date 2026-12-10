@@ -515,9 +515,9 @@ export function SecondaryTabViews({
 
     const stagingLabel =
       egress?.stagingStatus === 'checked_in_shared'
-        ? 'Approved & checked into shared library (verified)'
+        ? (chamberId === 'A3' ? 'Checked into digital-Alchemy-mcmg/mara-upstairs-store (verified)' : 'Approved & checked into shared library (verified)')
         : egress?.stagingStatus === 'approved_local'
-        ? 'Approved locally — Shared library not connected (not checked in)'
+        ? (chamberId === 'A3' ? 'Approved locally · digital-Alchemy-mcmg/mara-upstairs-store: ' + (state.workbook.a3UpstairsStatus ?? 'NOT VERIFIED') : 'Approved locally — Shared library not connected (not checked in)')
         : egress?.stagingStatus === 'staged_local'
         ? 'Staged downstairs (not approved)'
         : 'None — no output staged';

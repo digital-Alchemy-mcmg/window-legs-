@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { FlowAccordion } from './components/FlowAccordion';
 import { TopBar } from './components/TopBar';
 import { WorkbookStrip } from './components/WorkbookStrip';
+import { consumeA3CheckInKey } from './modules/a3ModuleAdapter';
 import {
   DEFAULT_MODULE_REGISTRY,
   buildChamberInputSubmission,
@@ -11,6 +12,8 @@ import {
   admitSuppliedPosting,
   applyVoyantProbeResult,
   approveChamber,
+  canApproveChamber,
+  recordA3UpstairsCheckIn,
   beginChamberRun,
   beginVoyantPing,
   completeChamberRun,
@@ -59,6 +62,21 @@ export default function App({ moduleRegistry = DEFAULT_MODULE_REGISTRY }: AppPro
   const [state, setState] = useState<WorkflowState>(() => createInitialState('scout'));
   const handlesRef = useRef<Partial<Record<ChamberId, ChamberExecutionHandle>>>({});
   const stateRef = useRef(state);
+  const approvingA3Ref = useRef<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    const recordStatus = (status: string) => {
+      if (active) setState((prev) => prev.workbook.a3UpstairsStatus ? prev : {
+        ...prev, workbook: { ...prev.workbook, a3UpstairsStatus: status },
+      });
+    };
+    void fetch('/api/upstairs/status').then(async (res) => {
+      const data = await res.json();
+      recordStatus(res.ok && data.tokenPresent === true
+        ? 'NOT VERIFIED · credential present' : 'UNAVAILABLE · UPSTAIRS_DISCONNECTED');
+    }).catch(() => recordStatus('UNAVAILABLE · UPSTAIRS_DISCONNECTED'));
+    return () => { active = false; };
+  }, []);
   stateRef.current = state;
 
   const abortAllRuns = () => {
@@ -307,6 +325,23 @@ export default function App({ moduleRegistry = DEFAULT_MODULE_REGISTRY }: AppPro
   const handleApprove = (chamberId: ChamberId) => {
     const snapshot = stateRef.current;
     const runtime = snapshot.chambers[chamberId];
+    if (chamberId === 'A3') {
+      const runId = runtime.activeRunId;
+      if (!runId || approvingA3Ref.current === runId || !canApproveChamber(snapshot, 'A3')) return;
+      approvingA3Ref.current = runId;
+      setState((prev) => approveChamber(prev, 'A3'));
+      const checkInKey = consumeA3CheckInKey(runtime.egress?.payload);
+      void fetch('/api/chambers/a3/checkin-upstairs', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ checkInKey }),
+      }).then(async (response) => {
+        const receipt = await response.json() as Record<string, unknown>;
+        setState((prev) => recordA3UpstairsCheckIn(prev, runId, { ...receipt, ok: response.ok && receipt.ok === true }));
+      }).catch(() => {
+        setState((prev) => recordA3UpstairsCheckIn(prev, runId, {}));
+      }).finally(() => { if (approvingA3Ref.current === runId) approvingA3Ref.current = null; });
+      return;
+    }
     const adapter = getChamberModuleAdapter(moduleRegistry, chamberId);
 
     if (snapshot.workbook.connectionStatus !== 'connected') {
