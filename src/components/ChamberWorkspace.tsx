@@ -27,6 +27,7 @@ import { ScoutViews } from './chamberViews/ScoutViews';
 import { SecondaryTabViews } from './chamberViews/SecondaryTabViews';
 
 interface ChamberWorkspaceProps {
+  onA5Review?: (input: import('../types/mara').A5ReviewInput) => void;
   state: WorkflowState;
   chamberId: ChamberId;
   adapter: ChamberModuleAdapter | null;
@@ -57,6 +58,8 @@ const INSPECTION_TABS: Array<{ id: InspectionTab; label: string }> = [
   { id: 'operational_state', label: 'Operational State' },
 ];
 
+import { A5ReviewPanel } from './A5ReviewPanel';
+
 export function ChamberWorkspace({
   state,
   chamberId,
@@ -76,8 +79,10 @@ export function ChamberWorkspace({
   onUpdateScoutCriteria,
   onUpdateManualJobIngressDraft,
   onA3StatusLoaded,
+  onA5Review,
 }: ChamberWorkspaceProps) {
   const def = CHAMBER_DEFINITIONS[chamberId];
+  const a5Inspection = chamberId === 'A5' ? (state.chambers.A5.egress?.payload as { inspection?: import('../modules/a5ModuleAdapter').A5Inspection } | undefined)?.inspection : undefined;
   const runtime = state.chambers[chamberId];
 
   const startEnabled = canStartChamber(state, chamberId, { adapter });
@@ -199,7 +204,7 @@ export function ChamberWorkspace({
           }`}
         >
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-          {chamberId === 'A4' && runtime.verification?.blockers.length ? (
+          {(chamberId === 'A4' || chamberId === 'A5') && runtime.verification?.blockers.length ? (
             <ul className="list-disc pl-4">{runtime.verification.blockers.map((failure, index) => <li key={index}>{failure}</li>)}</ul>
           ) : <span>{runtime.lastError}</span>}
         </div>
@@ -239,6 +244,12 @@ export function ChamberWorkspace({
       </div>
 
       <div className="mt-4">
+        {chamberId === 'A5' && (state.activeTab === 'work' || state.activeTab === 'verification') && (
+          <p className="mb-3 rounded border border-amber-300 bg-amber-50 p-2">Independent reviewer identity: UNVERIFIED (local self-asserted fixture input; no server-side auth source)</p>
+        )}
+        {a5Inspection && state.activeTab === 'work' && onA5Review && (
+          <A5ReviewPanel key={a5Inspection.inspection_request.inspection_request_id} inspection={a5Inspection} enabled={runtime.status === 'held' && state.a5ServerStatus?.fixtureReview === true} onReview={onA5Review}/>
+        )}
         {state.activeTab === 'work' ? (
           <>
             {def.flow === 'A' && (

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { FlowAccordion } from './components/FlowAccordion';
 import { TopBar } from './components/TopBar';
 import { WorkbookStrip } from './components/WorkbookStrip';
+import type { A5Inspection } from './modules/a5ModuleAdapter';
 import { consumeA3CheckInKey } from './modules/a3ModuleAdapter';
 import {
   DEFAULT_MODULE_REGISTRY,
@@ -42,6 +43,8 @@ import {
 import {
   A3ServerStatus,
   A4ServerStatus,
+  A5ServerStatus,
+  A5ReviewInput,
   ChamberExecutionCallbacks,
   ChamberExecutionHandle,
   ChamberId,
@@ -160,13 +163,17 @@ export default function App({ moduleRegistry = DEFAULT_MODULE_REGISTRY }: AppPro
       .then((a4ServerStatus) => {
         if (!stop.signal.aborted) setState((prev) => ({ ...prev, a4ServerStatus }));
       }).catch(() => {});
+    void fetch('/api/chambers/a5/status', { signal: stop.signal })
+      .then((res) => res.json() as Promise<A5ServerStatus>)
+      .then((a5ServerStatus) => { if (!stop.signal.aborted) setState((prev) => ({ ...prev, a5ServerStatus })); })
+      .catch(() => {});
     return () => {
       stop.abort();
       abortAllRuns();
     };
   }, []);
 
-  const executeChamber = (chamberId: ChamberId, isRetry: boolean) => {
+  const executeChamber = (chamberId: ChamberId, isRetry: boolean, a5Review?: A5ReviewInput) => {
     const adapter = getChamberModuleAdapter(moduleRegistry, chamberId);
     if (!adapter) {
       return;
@@ -184,15 +191,23 @@ export default function App({ moduleRegistry = DEFAULT_MODULE_REGISTRY }: AppPro
     setState((prev) => {
       const attemptNumber = prev.chambers[chamberId].runCount + 1;
       const runId = `${chamberId}-RUN-${String(attemptNumber).padStart(2, '0')}`;
-      const submission = buildChamberInputSubmission(prev, chamberId, {
+      let submission = buildChamberInputSubmission(prev, chamberId, {
         runId,
         attemptNumber,
         adapter,
       });
 
+      let base = prev;
+      if (chamberId === 'A5' && a5Review) {
+        const current = prev.chambers.A5;
+        const inspection = (current.egress?.payload as { inspection?: A5Inspection } | undefined)?.inspection;
+        if (!inspection || current.status !== 'held' || !prev.a5ServerStatus?.fixtureReview || !submission.payload) return prev;
+        submission = { ...submission, payload: { ...(submission.payload as object), inspection, review: a5Review } };
+        base = { ...prev, chambers: { ...prev.chambers, A5: { ...current, status: 'ready' } } };
+      }
       const next = isRetry
-        ? retryChamberWithReason(prev, chamberId, { moduleMeta, submission })
-        : beginChamberRun(prev, chamberId, { isRetry: false, moduleMeta, submission });
+        ? retryChamberWithReason(base, chamberId, { moduleMeta, submission })
+        : beginChamberRun(base, chamberId, { isRetry: false, moduleMeta, submission });
 
       if (next.chambers[chamberId].status === 'running') {
         initiatedRunId = next.chambers[chamberId].activeRunId;
@@ -273,7 +288,7 @@ export default function App({ moduleRegistry = DEFAULT_MODULE_REGISTRY }: AppPro
   const handleSelectEntryMode = (mode: EntryMode) => {
     abortAllRuns();
     setState((prev) => {
-      const fresh = { ...createInitialState(mode), a4ServerStatus: prev.a4ServerStatus };
+      const fresh = { ...createInitialState(mode), a4ServerStatus: prev.a4ServerStatus, a5ServerStatus: prev.a5ServerStatus };
       return mode === 'scout' && prev.a3ServerStatus
         ? setA3ServerStatus(fresh, prev.a3ServerStatus)
         : fresh;
@@ -333,6 +348,17 @@ export default function App({ moduleRegistry = DEFAULT_MODULE_REGISTRY }: AppPro
   const handleApprove = (chamberId: ChamberId) => {
     const snapshot = stateRef.current;
     const runtime = snapshot.chambers[chamberId];
+    if (chamberId === 'A5') {
+      if (!canApproveChamber(snapshot, 'A5')) return;
+      setState((prev) => approveChamber(prev, 'A5'));
+      void fetch('/api/chambers/a5/checkin-upstairs', {method:'POST'}).then(async (res) => {
+        const receipt = await res.json();
+        setState(prev => prev.chambers.A5.activeRunId === runtime.activeRunId && prev.chambers.A5.status === 'approved'
+          ? { ...prev, chambers: { ...prev.chambers, A5: { ...prev.chambers.A5,
+            lastError: 'Fixture approved locally; shared check-in unavailable (' + (receipt.errorCode ?? 'UPSTAIRS_DISCONNECTED') + ').' } } } : prev);
+      }).catch(() => {});
+      return;
+    }
     if (chamberId === 'A3') {
       const runId = runtime.activeRunId;
       if (!runId || approvingA3Ref.current === runId || !canApproveChamber(snapshot, 'A3')) return;
@@ -559,6 +585,7 @@ export default function App({ moduleRegistry = DEFAULT_MODULE_REGISTRY }: AppPro
           onUpdateScoutCriteria={handleUpdateScoutCriteria}
           onUpdateManualJobIngressDraft={handleUpdateManualJobIngressDraft}
           onA3StatusLoaded={handleA3StatusLoaded}
+          onA5Review={(input) => executeChamber('A5', false, input)}
         />
       </main>
     </div>

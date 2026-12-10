@@ -31,6 +31,34 @@ import {
 import { DEFAULT_MODULE_REGISTRY, buildChamberInputSubmission } from './moduleRegistry.ts';
 import { DEMO_VOYANT_URL, SYNTHETIC_POSTING } from '../data/syntheticWorkflow.ts';
 
+test('A5 consumes approved frozen A4 only, holds invalid and empty reviews, and never connects B1', () => {
+  let state = createInitialState('scout');
+  state = { ...state, a5ServerStatus: {ok:true, pythonExecutable:'/usr/bin/python3.12', pythonVersion:'Python 3.12.3', runtimeCompatible:true,
+    fixtureReview:true, reviewerIdentity:'NOT_CONNECTED', sourceIntegrity: Array.from({length:6}, (_,i)=>({path:String(i),sha256:'fixture',matched:true})),
+    downstreamChamber:{B1:'Not connected'}}, chambers: {...state.chambers, A5:{...state.chambers.A5,status:'ready'}} };
+  assert.equal(canStartChamber(state,'A5',{adapter:DEFAULT_MODULE_REGISTRY.A5}), false);
+  state.chambers.A4 = {...state.chambers.A4, status:'approved', egress:{...state.chambers.A4.egress!, payload:{store_dir:'synthetic',
+    a4_result:{status:'READY_FOR_A5',a4_submission_ref:{artifact_id:'SUB-A4-fixture'}}}}};
+  const started = beginChamberRun(state,'A5');
+  assert.equal(started.chambers.A5.status,'running');
+  const result = {runId:started.chambers.A5.activeRunId!,attemptNumber:1,completedAt:new Date().toISOString(),
+    artifactId:'fixture',artifactVersion:'1',schemaOrFormat:'SCOUT_A5_DISPOSITION_v1'};
+  for (const status of ['VALIDATION_FAILED','BLOCKED_EMPTY_ACCEPTED_SET','REVIEW_REQUIRED']) {
+    const held = completeChamberRun(started,'A5',{result:{...result,payload:{status}, verification:{disposition:'held',
+      independentVerificationStatus:'not_verified',receipt:null,blockers:[status],checks:[]}}});
+    assert.equal(held.chambers.A5.status,'held');
+    assert.equal(canApproveChamber(held,'A5'),false);
+  }
+  const ready = completeChamberRun(started,'A5',{result:{...result,payload:{status:'AUTHORIZED',before_gate:{status:'PASS'}}}});
+  assert.equal(canApproveChamber(ready,'A5'),true);
+  const approved = approveChamber(ready,'A5');
+  assert.equal(approved.chambers.A5.checkInStatus,'approved_local_not_checked_in');
+  assert.equal(approved.selectedChamberByFlow.B,'B1');
+  assert.equal(getChamberStatusText(approved,'B1',null),'Not connected');
+  assert.equal(canStartChamber(approved,'B1',{adapter:null}),false);
+});
+
+
 test('A4 gates on approved persisted manual A3 and verified 3.12; ready stays local, blocked stays held, A5 stays disconnected', () => {
   let state = createInitialState('scout');
   const adapter = DEFAULT_MODULE_REGISTRY.A4;

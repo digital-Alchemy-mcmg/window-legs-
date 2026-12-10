@@ -8,6 +8,7 @@ import {
 } from '../engine/workflowEngine';
 import {
   A3ServerStatus,
+  A5ReviewInput,
   ChamberId,
   ChamberModuleRegistry,
   FlowId,
@@ -40,6 +41,7 @@ interface FlowAccordionProps {
   onUpdateScoutCriteria: (patch: Partial<ScoutSearchCriteria>) => void;
   onUpdateManualJobIngressDraft: (patch: Partial<ManualJobIngressDraft>) => void;
   onA3StatusLoaded: (status: A3ServerStatus) => void;
+  onA5Review: (input: A5ReviewInput) => void;
 }
 
 export function FlowAccordion({
@@ -62,6 +64,7 @@ export function FlowAccordion({
   onUpdateScoutCriteria,
   onUpdateManualJobIngressDraft,
   onA3StatusLoaded,
+  onA5Review,
 }: FlowAccordionProps) {
   return (
     <div className="space-y-4">
@@ -212,6 +215,7 @@ export function FlowAccordion({
               onUpdateScoutCriteria={onUpdateScoutCriteria}
               onUpdateManualJobIngressDraft={onUpdateManualJobIngressDraft}
               onA3StatusLoaded={onA3StatusLoaded}
+              onA5Review={onA5Review}
             />
           </section>
         );

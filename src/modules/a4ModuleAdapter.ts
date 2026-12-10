@@ -35,7 +35,7 @@ export const a4ModuleAdapter: ChamberModuleAdapter = {
             columns: ['Field', 'Value'], rows: ready ? Object.entries(output).map(([key, value]) => [key,
               value !== null && typeof value === 'object' ? JSON.stringify(value) : String(value)])
               : failed.map((value, index) => ['failed_checks[' + index + ']', value]) },
-          warnings: failed, downstreamDestination: 'A5 Disposition (Not connected)',
+          warnings: failed, downstreamDestination: 'A5 Disposition (requires approved A4 and verified A5 bridge)',
           provenance: ready ? { digest: output.submission_sha256, generatedAt: output.timestamp,
             sourceRefs: [input.store_dir, input.intake_ref.path, input.a3_result.a3_receipt_ref.path] } : null,
           verification: { disposition: ready ? 'verified' : 'held', independentVerificationStatus: 'not_verified',

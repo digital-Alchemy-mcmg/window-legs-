@@ -1021,6 +1021,77 @@ async function startServer() {
     }
   });
 
+  const a5Pins = [
+    ['Mara/A/a5/a5_independent_disposition.py', '6f3d6af02b87885a304e1e1c27e6ee355e2d0cbde134cd8b460d2f84cd536e76'],
+    ['Mara/A/a5/Before_Gate/before_gate.py', 'b43212e4fb34b206d8d0ef538c4c038f345f6c5dbcbcd859549da178c0ba9ce4'],
+    ['Mara/A/a4/a4_integrity_freeze.py', EXPECTED_A4_SHA256],
+    ['Mara/A/a3/a3_evidence_processor.py', EXPECTED_A3_SHA256],
+    ['Mara/A/common.py', EXPECTED_COMMON_SHA256],
+    ['Mara/A/upstairs_store.py', 'ff43be7d4e61a098af304a982d469f61155e81c829cbebaad5d35baa49c6b400'],
+  ];
+  const fixtureReview = process.env.MARA_A5_SYNTHETIC_REVIEW === '1';
+  async function a5Status() {
+    const runtime = await probePythonRuntime();
+    const sourceIntegrity = a5Pins.map(([file, expected]) => {
+      const sha256 = fileSha256(path.resolve(ROOT_DIR, file));
+      return { path: file, sha256, matched: sha256 === expected };
+    });
+    return { ok: runtime.compatible && sourceIntegrity.every((item) => item.matched),
+      pythonExecutable: runtime.sysExecutable, pythonVersion: runtime.pythonVersion, runtimeCompatible: runtime.compatible,
+      sourceIntegrity, fixtureReview, reviewerIdentity: 'NOT_CONNECTED', downstreamChamber: { B1: 'Not connected' } };
+  }
+  app.get('/api/chambers/a5/status', async (_req, res) => {
+    const status = await a5Status();
+    res.status(status.ok ? 200 : 503).json(status);
+  });
+  for (const action of ['prepare', 'dispose'] as const) {
+    app.post('/api/chambers/a5/' + action, async (req, res) => {
+      const body = req.body ?? {};
+      const isRecord = (x: unknown) => !!x && typeof x === 'object' && !Array.isArray(x);
+      if (typeof body.store_dir !== 'string' || !body.store_dir.trim() || !isRecord(body.a4_submission_ref) ||
+          (action === 'dispose' && (!isRecord(body.inspection_request_ref) ||
+            typeof body.reviewer_actor_id !== 'string' || !body.reviewer_actor_id.trim() ||
+            !Array.isArray(body.decisions) || !body.decisions.every(isRecord)))) {
+        res.status(400).json({ ok: false, errors: ['Missing or invalid A5 input.'] }); return;
+      }
+      if (action === 'dispose' && body.promote_to_b === true &&
+          (typeof body.candidate_id !== 'string' || !body.candidate_id.trim() ||
+            !Array.isArray(body.requirements_taxonomy) || !body.requirements_taxonomy.length || !body.requirements_taxonomy.every(isRecord))) {
+        res.status(400).json({ ok: false, errors: ['Local promotion requires operator-supplied candidate ID and taxonomy.'] }); return;
+      }
+      let store: { absPath: string; relPath: string };
+      try {
+        store = resolveSafeStoreDir(body.store_dir);
+        if (!fs.statSync(store.absPath).isDirectory() || fs.realpathSync(store.absPath) !== store.absPath) throw new Error();
+      } catch {
+        res.status(400).json({ ok: false, errors: ['A5 requires an existing non-symlink Scout store.'] }); return;
+      }
+      const status = await a5Status();
+      if (!status.ok || !status.pythonExecutable) { res.status(503).json({ ...status, errors: ['A5 runtime or pinned source unavailable.'] }); return; }
+      if (action === 'dispose' && !fixtureReview) {
+        res.status(409).json({ ok: false, status: 'BLOCKED', errors: ['Authenticated A5 reviewer identity is not connected.'] }); return;
+      }
+      try {
+        const out = await runPythonJson(status.pythonExecutable, "import runpy; runpy.run_path('Mara/A/a5_bridge.py', run_name='__main__')", {
+          action, store_dir: store.absPath, a4_submission_ref: body.a4_submission_ref,
+          inspection_request_ref: body.inspection_request_ref, reviewer_actor_id: body.reviewer_actor_id?.trim(),
+          authenticated: fixtureReview && body.authenticated === true, decisions: body.decisions,
+          promote_to_b: body.promote_to_b === true, requirements_taxonomy: body.requirements_taxonomy, candidate_id: body.candidate_id,
+        });
+        res.status(out.ok ? 200 : out.status === 'RUNTIME_UNAVAILABLE' ? 503 : 409).json({ ...out,
+          independentReviewerVerified: false, reviewerAuthMode: 'SYNTHETIC_SELF_ASSERTED_LOCAL_ONLY' });
+      } catch {
+        res.status(500).json({ ok: false, errors: ['A5 Python bridge failed without a verification receipt.'] });
+      }
+    });
+  }
+  // Local fixture approvals can never authorize an external write.
+  app.post('/api/chambers/a5/checkin-upstairs', (_req, res) => {
+    res.status(503).json({ ok: false, errorCode: 'UPSTAIRS_DISCONNECTED', sharedStatus: 'UNAVAILABLE',
+      checkedInShared: false, readBackVerified: false, storeRepo: UPSTAIRS_REPO,
+      independentReviewerVerified: false, reviewerAuthMode: 'SYNTHETIC_SELF_ASSERTED_LOCAL_ONLY' });
+  });
+
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(ROOT_DIR, 'dist');
     app.use(express.static(distDir));

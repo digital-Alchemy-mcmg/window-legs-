@@ -177,6 +177,25 @@ export interface A4ServerStatus {
   downstreamChamber: { A5: string };
 }
 
+export interface A5ServerStatus {
+  ok: boolean;
+  pythonExecutable: string | null;
+  pythonVersion: string | null;
+  runtimeCompatible: boolean;
+  fixtureReview: boolean;
+  reviewerIdentity: string;
+  sourceIntegrity: Array<{ path: string; sha256: string | null; matched: boolean }>;
+  downstreamChamber: { B1: string };
+}
+
+export interface A5ReviewInput {
+  reviewer_actor_id: string;
+  decisions: Array<{ observation_uuid: string; disposition: 'ACCEPT' | 'REJECT' | 'HOLD'; cited_pointer: string }>;
+  promote_to_b?: boolean;
+  candidate_id?: string;
+  requirements_taxonomy?: Record<string, unknown>[];
+}
+
 export interface ChamberRuntime {
   id: ChamberId;
   status: ChamberStatus;
@@ -260,6 +279,7 @@ export interface WorkflowState {
   manualJobIngressDraft: ManualJobIngressDraft;
   a3ServerStatus: A3ServerStatus | null;
   a4ServerStatus: A4ServerStatus | null;
+  a5ServerStatus: A5ServerStatus | null;
   voyant: VoyantSessionState;
   disapproveDraft: string;
   isDisapproveOpen: boolean;

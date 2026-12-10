@@ -1,3 +1,4 @@
+import { a5ModuleAdapter } from '../modules/a5ModuleAdapter';
 import { a4ModuleAdapter } from '../modules/a4ModuleAdapter';
 import { CHAMBER_DEFINITIONS } from '../data/workflowStructure';
 import { A3ManualSuccessResponse, a3ModuleAdapter } from '../modules/a3ModuleAdapter';
@@ -19,6 +20,7 @@ export const EMPTY_MODULE_REGISTRY: ChamberModuleRegistry = {};
 export const DEFAULT_MODULE_REGISTRY: ChamberModuleRegistry = {
   A3: a3ModuleAdapter,
   A4: a4ModuleAdapter,
+  A5: a5ModuleAdapter,
 };
 
 export function getChamberModuleAdapter(
@@ -358,7 +360,7 @@ export function buildChamberInputSubmission(
         : `Approved locally (${upstreamId} ${upstream?.approvedVersion ?? ''} — shared library not connected)`.trim()
       : null;
     version = upstream?.approvedVersion ?? null;
-    payload = upstreamApproved ? upstreamPayload : null;
+    payload = upstreamApproved ? (chamberId === 'A5' ? { upstream: upstreamPayload } : upstreamPayload) : null;
 
     requiredFields.push({
       key: upstreamId ?? 'upstream',
@@ -552,6 +554,17 @@ export function buildChamberDependencies(
         status: file.matched ? 'available' : 'missing', detail: (file.matched ? 'Matched' : 'Mismatch') + ' SHA-256: ' + (file.sha256 ?? 'missing') });
     }
     items.push({ id: 'a4-downstream', kind: 'upstream_artifact', name: 'A5 Disposition', status: 'disconnected', detail: 'Not connected' });
+  }
+
+  if (chamberId === 'A5') {
+    const status = state.a5ServerStatus;
+    items.push({id:'a5-runtime',kind:'external_service',name:'A5 Python 3.12 bridge',status:status?.ok?'available':'unverified',
+      detail:status ? [status.pythonVersion,status.pythonExecutable].filter(Boolean).join(' · ') : 'Waiting for live status.'});
+    for (const file of status?.sourceIntegrity ?? []) items.push({id:'a5-source-'+file.path,kind:'module',name:file.path,
+      status:file.matched?'available':'missing',detail:(file.matched?'Verified sha256: ':'Mismatch sha256: ')+(file.sha256??'missing')});
+    items.push({id:'a5-identity',kind:'external_service',name:'Independent reviewer identity',status:'disconnected',
+      detail:'UNVERIFIED · SYNTHETIC_SELF_ASSERTED_LOCAL_ONLY'});
+    items.push({id:'a5-next',kind:'upstream_artifact',name:'B1 handoff',status:'disconnected',detail:'Not connected; local fixture files only.'});
   }
 
   if (adapter?.requiredDependencies) {
