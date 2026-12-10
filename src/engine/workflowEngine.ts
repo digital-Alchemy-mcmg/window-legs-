@@ -1406,6 +1406,46 @@ function toLocalApprovedArtifactLocation(location: string | null | undefined): s
   return `${location} (approved locally — shared library not connected)`;
 }
 
+export const A3_UPSTAIRS_REPO = 'digital-Alchemy-mcmg/mara-upstairs-store';
+
+// A server receipt can confirm storage, never independently approve a run or open another gate.
+export function recordA3UpstairsCheckIn(
+  state: WorkflowState, runId: string, data: Record<string, unknown>, now = new Date()
+): WorkflowState {
+  const current = state.chambers.A3;
+  if (current.activeRunId !== runId || current.status !== 'approved' ||
+      current.egress?.stagingStatus !== 'approved_local') return state;
+  const sha = data.commitSha;
+  const digest = data.sha256;
+  const remotePath = data.remotePath;
+  const verified = data.ok === true && data.checkedInShared === true && data.readBackVerified === true &&
+    data.sharedLibraryPersisted === true && data.storeRepo === A3_UPSTAIRS_REPO &&
+    typeof sha === 'string' && /^[a-f0-9]{40}$/.test(sha) &&
+    typeof digest === 'string' && /^[a-f0-9]{64}$/.test(digest) &&
+    typeof remotePath === 'string' && /^shared_library\/sidecars\/SC-[A-Za-z0-9-]{1,100}\.json$/.test(remotePath);
+  const errorCode = data.errorCode === 'READBACK_MISMATCH' ? 'READBACK_MISMATCH' : 'UPSTAIRS_DISCONNECTED';
+  const label = verified ? 'AVAILABLE (verified read-back)' : 'UNAVAILABLE · ' + errorCode;
+  const remote = verified ? A3_UPSTAIRS_REPO + '@' + sha + ':' + remotePath : null;
+  return {
+    ...state,
+    clockTick: state.clockTick + 1,
+    chambers: { ...state.chambers, A3: { ...current,
+      checkInStatus: verified ? 'checked_in' : 'approved_local_not_checked_in',
+      lastError: verified ? null : errorCode,
+      egress: verified ? { ...current.egress, stagingStatus: 'checked_in_shared' } : current.egress,
+    } },
+    workbook: { ...state.workbook,
+      a3UpstairsStatus: label,
+      latestApprovedCheckIn: verified ? 'A3 · ' + remote + ' · SHA-256 ' + digest : state.workbook.latestApprovedCheckIn,
+      agentOperations: [{ id: 'AO-upstairs-' + state.clockTick, timestamp: formatUtcTimestamp(now),
+        chamberId: 'A3', runner: 'A3 Upstairs Check-in',
+        receipt: verified ? 'Checked in with verified read-back · ' + sha : label + ' (approved locally; no check-in receipt)',
+        payloadLocation: remote ?? current.egress.artifactLocation ?? 'Local inspection area',
+      }, ...state.workbook.agentOperations],
+    },
+  };
+}
+
 export function approveChamber(
   state: WorkflowState,
   chamberId: ChamberId,
@@ -1422,7 +1462,7 @@ export function approveChamber(
   const propagation = options?.propagation;
 
   const sharedLibraryCheckInConfirmed =
-    state.workbook.connectionStatus === 'connected' &&
+    chamberId !== 'A3' && state.workbook.connectionStatus === 'connected' &&
     Boolean(propagation?.ok) &&
     propagation?.sharedLibraryPersisted === true &&
     propagation?.readBackVerified === true &&
@@ -1547,6 +1587,7 @@ export function approveChamber(
           ? `Idle — ${nextChamberId} ready`
           : 'Flow C released',
       latestApprovedCheckIn: latestCheckIn,
+      ...(chamberId === 'A3' ? { a3UpstairsStatus: 'PENDING · local approval only' } : {}),
       controlLevers: [
         {
           id: `CL-${state.clockTick}`,

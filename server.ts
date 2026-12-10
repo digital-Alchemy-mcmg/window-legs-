@@ -467,6 +467,38 @@ function runPythonJson(
   });
 }
 
+const UPSTAIRS_REPO = 'digital-Alchemy-mcmg/mara-upstairs-store';
+const UPSTAIRS_BRIDGE = `import runpy
+runpy.run_path('Mara/A/upstairs_store.py', run_name='__main__')`;
+const pendingSidecars = new Map<string, { uri: string; content: string; expiresAt: number }>();
+
+function tokenPresent() {
+  return Boolean(process.env.MARA_UPSTAIRS_TOKEN?.trim());
+}
+
+function stageA3ForCheckIn(outcome: Record<string, unknown>, storeDir: string): string | null {
+  const result = outcome.a3_result as { sidecar_url?: unknown } | undefined;
+  const uri = result?.sidecar_url;
+  if (typeof uri !== 'string' || !/^sidecar:\/\/SC-[A-Za-z0-9-]{1,100}$/.test(uri)) return null;
+  try {
+    const sidecarDir = path.join(storeDir, 'sidecars_active');
+    const localFile = path.join(sidecarDir, uri.slice('sidecar://'.length) + '.json');
+    const resolved = fs.realpathSync(localFile);
+    if (resolved !== localFile || !fs.statSync(resolved).isFile() || fs.statSync(resolved).size > 1_000_000) return null;
+    const bytes = fs.readFileSync(resolved);
+    const sidecar = outcome.sidecar as { expires_at_utc?: string } | undefined;
+    const expiresAt = Date.parse(sidecar?.expires_at_utc ?? '');
+    if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return null;
+    for (const [key, entry] of pendingSidecars) if (entry.expiresAt <= Date.now()) pendingSidecars.delete(key);
+    if (pendingSidecars.size >= 64) pendingSidecars.delete(pendingSidecars.keys().next().value!);
+    const checkInKey = crypto.randomUUID();
+    pendingSidecars.set(checkInKey, { uri, content: bytes.toString('base64'), expiresAt });
+    return checkInKey;
+  } catch {
+    return null;
+  }
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
@@ -691,6 +723,52 @@ async function startServer() {
     });
   });
 
+  app.get('/api/upstairs/status', (_req, res) => {
+    const present = tokenPresent();
+    res.set('Cache-Control', 'no-store').json({ storeRepo: UPSTAIRS_REPO,
+      sharedStatus: present ? 'NOT_VERIFIED' : 'UNAVAILABLE',
+      errorCode: present ? null : 'UPSTAIRS_DISCONNECTED', tokenPresent: present });
+  });
+
+  app.post('/api/chambers/a3/checkin-upstairs', async (req, res) => {
+    const failure = { ok: false, errorCode: 'UPSTAIRS_DISCONNECTED', sharedStatus: 'UNAVAILABLE',
+      checkedInShared: false, readBackVerified: false, storeRepo: UPSTAIRS_REPO };
+    res.set('Cache-Control', 'no-store');
+    if (!req.is('application/json')) {
+      res.status(415).json(failure);
+      return;
+    }
+    const runtime = await probePythonRuntime();
+    if (!runtime.compatible || !runtime.configuredExecutable) {
+      res.status(503).json({ ...failure, errorType: 'IncompatiblePythonRuntime' });
+      return;
+    }
+    const runtimeInfo = { pythonExecutable: runtime.sysExecutable, pythonVersion: runtime.pythonVersion };
+    const key = req.body?.checkInKey;
+    const staged = typeof key === 'string' ? pendingSidecars.get(key) : undefined;
+    if (!staged || staged.expiresAt <= Date.now()) {
+      res.status(tokenPresent() ? 409 : 503).json({ ...failure, runtime: runtimeInfo });
+      return;
+    }
+    // Consume before dispatch: an approval capability can never upload twice.
+    pendingSidecars.delete(key);
+    try {
+      const receipt = await runPythonJson(runtime.configuredExecutable, UPSTAIRS_BRIDGE, {
+        sidecarUri: staged.uri, content: staged.content,
+      });
+      if (receipt.ok === true && receipt.checkedInShared === true && receipt.readBackVerified === true &&
+          receipt.sharedLibraryPersisted === true) {
+        res.json({ ...receipt, runtime: runtimeInfo });
+      } else if (receipt.errorCode === 'READBACK_MISMATCH') {
+        res.status(409).json({ ...failure, errorCode: 'READBACK_MISMATCH', runtime: runtimeInfo });
+      } else {
+        res.status(503).json({ ...failure, runtime: runtimeInfo });
+      }
+    } catch {
+      res.status(503).json({ ...failure, runtime: runtimeInfo });
+    }
+  });
+
   app.post('/api/chambers/a3/manual-submit', async (req, res) => {
     const a3Sha = fileSha256(A3_SCRIPT_PATH);
     const commonSha = fileSha256(COMMON_SCRIPT_PATH);
@@ -793,7 +871,7 @@ async function startServer() {
         return;
       }
 
-      res.json(outcome);
+      res.json({ ...outcome, checkInKey: stageA3ForCheckIn(outcome, resolvedStore.absPath) });
     } catch (err) {
       res.status(500).json({
         ok: false,

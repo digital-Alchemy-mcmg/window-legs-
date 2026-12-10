@@ -4,6 +4,7 @@ import {
   admitSuppliedPosting,
   applyVoyantProbeResult,
   approveChamber,
+  recordA3UpstairsCheckIn,
   beginChamberRun,
   canAdmitPosting,
   canApproveChamber,
@@ -281,6 +282,26 @@ test('Start with Scout cauterizes A1/A2, opens blank A3 Manual Job Ingress, and 
   assert.equal(state.selectedChamberByFlow.A, 'A4');
   assert.equal(getChamberStatusText(state, 'A4', null), 'Not connected');
   assert.equal(canStartChamber(state, 'A4', { adapter: null }), false);
+
+  const runId = state.chambers.A3.activeRunId!;
+  const localPath = state.chambers.A3.egress?.artifactLocation;
+  const upsideReceipt = { ok: true, checkedInShared: true, sharedLibraryPersisted: true,
+    readBackVerified: true, storeRepo: 'digital-Alchemy-mcmg/mara-upstairs-store',
+    remotePath: 'shared_library/sidecars/SC-fixture.json', commitSha: 'a'.repeat(40), sha256: 'b'.repeat(64) };
+  assert.equal(recordA3UpstairsCheckIn(state, 'other-run', upsideReceipt), state);
+  const disconnected = recordA3UpstairsCheckIn(state, runId, { ok: false, errorCode: 'UPSTAIRS_DISCONNECTED' });
+  assert.match(disconnected.workbook.a3UpstairsStatus ?? '', /UNAVAILABLE.*UPSTAIRS_DISCONNECTED/);
+  assert.equal(disconnected.chambers.A3.egress?.stagingStatus, 'approved_local');
+  assert.equal(disconnected.chambers.A3.egress?.artifactLocation, localPath);
+  assert.equal(disconnected.workbook.latestApprovedCheckIn, state.workbook.latestApprovedCheckIn);
+  const mismatch = recordA3UpstairsCheckIn(state, runId, { ...upsideReceipt, readBackVerified: false, errorCode: 'READBACK_MISMATCH' });
+  assert.match(mismatch.workbook.a3UpstairsStatus ?? '', /UNAVAILABLE.*READBACK_MISMATCH/);
+  assert.equal(mismatch.chambers.A3.egress?.stagingStatus, 'approved_local');
+  const confirmed = recordA3UpstairsCheckIn(state, runId, upsideReceipt);
+  assert.equal(confirmed.chambers.A3.egress?.stagingStatus, 'checked_in_shared');
+  assert.equal(confirmed.chambers.A3.egress?.artifactLocation, localPath);
+  assert.match(confirmed.workbook.latestApprovedCheckIn, /SC-fixture/);
+  assert.equal(canStartChamber(confirmed, 'A4', { adapter: null }), false);
 
   // Restarting Flow A keeps A1/A2 bypassed and resets to A3
   state = restartLeg(state, 'A');

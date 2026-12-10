@@ -227,6 +227,7 @@ export interface WorkbookAgentOpEntry {
 }
 
 export interface CloudWorkbookState {
+  a3UpstairsStatus?: string;
   connectionStatus: 'disconnected' | 'connected';
   currentGate: ChamberId;
   approvedInputVersion: string;
