@@ -1,3 +1,4 @@
+import { a4ModuleAdapter } from '../modules/a4ModuleAdapter';
 import { CHAMBER_DEFINITIONS } from '../data/workflowStructure';
 import { A3ManualSuccessResponse, a3ModuleAdapter } from '../modules/a3ModuleAdapter';
 import {
@@ -17,6 +18,7 @@ export const EMPTY_MODULE_REGISTRY: ChamberModuleRegistry = {};
 
 export const DEFAULT_MODULE_REGISTRY: ChamberModuleRegistry = {
   A3: a3ModuleAdapter,
+  A4: a4ModuleAdapter,
 };
 
 export function getChamberModuleAdapter(
@@ -464,8 +466,8 @@ export function buildChamberDependencies(
         id: 'downstream-a4',
         kind: 'upstream_artifact',
         name: 'A4 Integrity freeze (downstream)',
-        status: 'disconnected',
-        detail: status?.downstreamChamber.A4 ?? 'Not connected',
+        status: state.a4ServerStatus?.ok ? 'available' : 'unverified',
+        detail: status?.downstreamChamber.A4 ?? 'Requires verified A4 preflight',
       }
     );
   } else if (chamberId === 'B1') {
@@ -538,6 +540,18 @@ export function buildChamberDependencies(
           ? 'Unreachable — service disconnected or invalid URL.'
           : 'Not checked yet.',
     });
+  }
+
+  if (chamberId === 'A4') {
+    const status = state.a4ServerStatus;
+    items.push({ id: 'a4-python-runtime', kind: 'external_service', name: 'A4 Python bridge',
+      status: status?.ok ? 'available' : status ? 'missing' : 'unverified',
+      detail: status ? [status.pythonVersion, status.pythonExecutable, status.runtimeError].filter(Boolean).join(' · ') : 'Waiting for live status.' });
+    for (const file of status?.sourceIntegrity ?? []) {
+      items.push({ id: 'a4-file-' + file.path, kind: 'module', name: file.path,
+        status: file.matched ? 'available' : 'missing', detail: (file.matched ? 'Matched' : 'Mismatch') + ' SHA-256: ' + (file.sha256 ?? 'missing') });
+    }
+    items.push({ id: 'a4-downstream', kind: 'upstream_artifact', name: 'A5 Disposition', status: 'disconnected', detail: 'Not connected' });
   }
 
   if (adapter?.requiredDependencies) {

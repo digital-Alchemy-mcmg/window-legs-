@@ -41,6 +41,7 @@ import {
 } from './engine/workflowEngine';
 import {
   A3ServerStatus,
+  A4ServerStatus,
   ChamberExecutionCallbacks,
   ChamberExecutionHandle,
   ChamberId,
@@ -153,7 +154,14 @@ export default function App({ moduleRegistry = DEFAULT_MODULE_REGISTRY }: AppPro
 
   useEffect(() => {
     probeA3Status();
+    const stop = new AbortController();
+    void fetch('/api/chambers/a4/status', { signal: stop.signal })
+      .then((res) => res.json() as Promise<A4ServerStatus>)
+      .then((a4ServerStatus) => {
+        if (!stop.signal.aborted) setState((prev) => ({ ...prev, a4ServerStatus }));
+      }).catch(() => {});
     return () => {
+      stop.abort();
       abortAllRuns();
     };
   }, []);
@@ -265,7 +273,7 @@ export default function App({ moduleRegistry = DEFAULT_MODULE_REGISTRY }: AppPro
   const handleSelectEntryMode = (mode: EntryMode) => {
     abortAllRuns();
     setState((prev) => {
-      const fresh = createInitialState(mode);
+      const fresh = { ...createInitialState(mode), a4ServerStatus: prev.a4ServerStatus };
       return mode === 'scout' && prev.a3ServerStatus
         ? setA3ServerStatus(fresh, prev.a3ServerStatus)
         : fresh;

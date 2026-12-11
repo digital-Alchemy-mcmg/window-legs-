@@ -421,8 +421,8 @@ export const a3ModuleAdapter: ChamberModuleAdapter = {
         checks.push({
           id: 'chk-a4-downstream-status',
           label: 'Downstream A4 Integrity freeze status',
-          expected: 'Not connected in Manual Job Ingress A3 phase',
-          observed: 'Not connected (Start disabled)',
+          expected: 'A4 independently gates on approved A3 and a verified Python bridge',
+          observed: 'A4 readiness is evaluated at the downstream gate',
           evidence: `Artifacts persisted under ${success.store_dir}`,
           status: 'pending',
         });
@@ -448,7 +448,6 @@ export const a3ModuleAdapter: ChamberModuleAdapter = {
           humanPreview: buildA3HumanPreview(success),
           warnings: [
             'A1 Search setup & A2 Runner dispatch bypassed (OPERATOR_SUPPLIED_TEXT; disk_id=null, dispatch_id=null).',
-            'A4 Integrity freeze remains Not connected until authorized.',
           ],
           provenance: {
             digest: success.a3_result.sidecar_sha256,
@@ -467,7 +466,7 @@ export const a3ModuleAdapter: ChamberModuleAdapter = {
               store_dir: success.store_dir,
             },
           },
-          downstreamDestination: 'A4 Integrity freeze (Not connected; Start disabled)',
+          downstreamDestination: 'A4 Integrity freeze (gated on A3 approval and runtime verification)',
           verification: {
             disposition: hasFailure ? 'failed' : 'verified',
             independentVerificationStatus: hasFailure ? 'failed' : 'verified',

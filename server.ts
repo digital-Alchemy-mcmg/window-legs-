@@ -467,6 +467,107 @@ function runPythonJson(
   });
 }
 
+const A4_SCRIPT_PATH = path.resolve(MARA_A_DIR, 'a4/a4_integrity_freeze.py');
+const EXPECTED_A4_SHA256 = 'fffffe5b4e09a346f64163541c578011b5455f68dc90a19d27ebba0cba36f6e8';
+
+const PYTHON_A4_BRIDGE_SCRIPT = `
+import json, re, sys
+from pathlib import Path
+
+if sys.version_info[:2] != (3, 12):
+    print(json.dumps({"ok": False, "status": "RUNTIME_UNAVAILABLE"}))
+    raise SystemExit(0)
+
+req = json.load(sys.stdin)
+sys.path.insert(0, req["mara_a_dir"])
+from common import canonical_json_sha256, utc_now_iso
+from a3.a3_evidence_processor import ScoutArtifactStore
+from a4.a4_integrity_freeze import verify_and_freeze
+
+root = Path(req["store_dir"])
+
+def confined(target, base):
+    target = Path(target)
+    if not target.resolve().is_relative_to(base) or target.absolute() != target.resolve():
+        raise ValueError("Artifact path is outside the permitted local store")
+    return target
+
+class ConfinedStore(ScoutArtifactStore):
+    def get_artifact(self, ref):
+        area = root / "artifacts"
+        confined(ref["path"], area)
+        data = super().get_artifact(ref)
+        if canonical_json_sha256(data, exclude_top_key="artifact_sha256") != ref.get("sha256"):
+            raise ValueError("Persisted artifact SHA-256 mismatch")
+        return data
+
+    def put_artifact(self, artifact_id, data):
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", artifact_id):
+            raise ValueError("Invalid frozen artifact identifier")
+        confined(root / "artifacts" / (artifact_id + ".json"), root / "artifacts")
+        return super().put_artifact(artifact_id, data)
+
+    def resolve_sidecar_url(self, url, now_utc=None):
+        if not isinstance(url, str) or not re.fullmatch(r"sidecar://SC-[A-Za-z0-9_-]+", url):
+            raise ValueError("Invalid sidecar reference")
+        name = url.split("://", 1)[1] + ".json"
+        for folder in ("sidecars_active", "sidecars_archive"):
+            confined(root / folder / name, root / folder)
+        return super().resolve_sidecar_url(url, now_utc)
+
+try:
+    for folder in ("artifacts", "ledger", "sidecars_active", "sidecars_archive"):
+        confined(root / folder, root)
+    store = ConfinedStore(root)
+    intake = store.get_artifact(req["intake_ref"])
+    if intake.get("ingress_mode") != "OPERATOR_SUPPLIED_TEXT":
+        raise ValueError("A4 requires OPERATOR_SUPPLIED_TEXT intake")
+    prior = req["a3_result"]
+    receipt = store.get_artifact(prior["a3_receipt_ref"])
+    if receipt != prior["a3_receipt"] or receipt.get("a2_intake_ref") != req["intake_ref"]:
+        raise ValueError("A3 receipt does not match its persisted approved input")
+    envelope = store.get_artifact(prior["envelope_ref"])
+    envelope_snapshot = {**envelope, "receipt_refs": []}
+    if (envelope.get("receipt_refs") != [prior["a3_receipt_ref"]]
+            or canonical_json_sha256(envelope_snapshot) != receipt.get("envelope_snapshot_sha256")):
+        raise ValueError("A3 envelope does not match its committed receipt")
+    result = verify_and_freeze(store, req.get("a1_disk"), req["intake_ref"], prior)
+    if result["status"] == "READY_FOR_A5":
+        sub = store.get_artifact(result["a4_submission_ref"])
+        frozen = store.get_artifact(sub["frozen_envelope_ref"])
+        sidecar = store.resolve_sidecar_url(sub["sidecar_url"])["data"]
+        print(json.dumps({"ok": True, "a4_result": result, "frozen_envelope": frozen, "sidecar": sidecar, "store_dir": req["store_dir_rel"]}, ensure_ascii=False))
+    else:
+        print(json.dumps({"ok": False, "status": "BLOCKED", "a4_result": result}, ensure_ascii=False))
+except (ValueError, OSError, KeyError, TypeError, AttributeError) as exc:
+    result = {"status": "BLOCKED", "a4_submission_ref": None, "blocked_receipt": {
+        "stage": "A4", "status": "BLOCKED", "failed_checks": [str(exc)], "timestamp": utc_now_iso()
+    }}
+    print(json.dumps({"ok": False, "status": "BLOCKED", "a4_result": result}, ensure_ascii=False))
+`;
+
+async function getA4Status() {
+  const runtime = await probePythonRuntime();
+  const sourceIntegrity = [
+    [A4_SCRIPT_PATH, EXPECTED_A4_SHA256],
+    [A3_SCRIPT_PATH, EXPECTED_A3_SHA256],
+    [COMMON_SCRIPT_PATH, EXPECTED_COMMON_SHA256],
+  ].map(([file, expected]) => {
+    const sha256 = fileSha256(file);
+    return { path: path.relative(ROOT_DIR, file), sha256, matched: sha256 === expected };
+  });
+  return {
+    ok: runtime.compatible && sourceIntegrity.every((s) => s.matched),
+    pythonExecutable: runtime.sysExecutable,
+    pythonVersion: runtime.pythonVersion,
+    runtimeCompatible: runtime.compatible,
+    runtimeError: runtime.error,
+    sourceIntegrity,
+    upstreamChamber: { A3: 'Required (OPERATOR_SUPPLIED_TEXT)' },
+    downstreamChamber: { A5: 'Not connected' },
+  };
+}
+
 const UPSTAIRS_REPO = 'digital-Alchemy-mcmg/mara-upstairs-store';
 const UPSTAIRS_BRIDGE = `import runpy
 runpy.run_path('Mara/A/upstairs_store.py', run_name='__main__')`;
@@ -718,7 +819,7 @@ async function startServer() {
         A2: 'Disconnected (Manual Ingress)',
       },
       downstreamChamber: {
-        A4: 'Not connected',
+        A4: 'Integrity freeze requires approved A3 and verified A4 preflight',
       },
     });
   });
@@ -878,6 +979,45 @@ async function startServer() {
         errorType: 'PythonExecutionError',
         message: err instanceof Error ? err.message : String(err),
       });
+    }
+  });
+
+  app.get('/api/chambers/a4/status', async (_req, res) => {
+    const status = await getA4Status();
+    res.status(status.ok ? 200 : 503).json(status);
+  });
+
+  app.post('/api/chambers/a4/freeze', async (req, res) => {
+    const body = req.body ?? {};
+    const isRecord = (x: unknown) => !!x && typeof x === 'object' && !Array.isArray(x);
+    if (typeof body.store_dir !== 'string' || !body.store_dir.trim() ||
+        !isRecord(body.intake_ref) || !isRecord(body.a3_result)) {
+      res.status(400).json({ ok: false, message: 'store_dir, intake_ref and a3_result are required.' });
+      return;
+    }
+    let store: { absPath: string; relPath: string };
+    try {
+      store = resolveSafeStoreDir(body.store_dir);
+      if (!fs.statSync(store.absPath).isDirectory() || fs.realpathSync(store.absPath) !== store.absPath) {
+        throw new Error('A4 requires a persisted, non-symlink local Scout store.');
+      }
+    } catch {
+      res.status(400).json({ ok: false, message: 'A4 requires an existing local Scout store.' });
+      return;
+    }
+    const status = await getA4Status();
+    if (!status.ok || !status.pythonExecutable) {
+      res.status(503).json({ ...status, ok: false, message: 'A4 source or Python 3.12 verification unavailable.' });
+      return;
+    }
+    try {
+      const outcome = await runPythonJson(status.pythonExecutable, PYTHON_A4_BRIDGE_SCRIPT, {
+        mara_a_dir: MARA_A_DIR, store_dir: store.absPath, store_dir_rel: store.relPath,
+        intake_ref: body.intake_ref, a3_result: body.a3_result, a1_disk: body.a1_disk ?? null,
+      });
+      res.status(outcome.ok ? 200 : outcome.status === 'RUNTIME_UNAVAILABLE' ? 503 : 409).json(outcome);
+    } catch {
+      res.status(500).json({ ok: false, message: 'A4 Python bridge failed without a verification receipt.' });
     }
   });
 

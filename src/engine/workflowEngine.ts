@@ -143,6 +143,7 @@ export function createInitialState(entryMode: EntryMode = 'supplied_job'): Workf
       runId: '',
     },
     a3ServerStatus: null,
+    a4ServerStatus: null,
     voyant: {
       url: '',
       status: 'unverified',
@@ -208,6 +209,19 @@ export function canAdmitPosting(state: WorkflowState): boolean {
   );
 }
 
+export function hasApprovedA3ForA4(state: WorkflowState): boolean {
+  const a3 = state.chambers.A3;
+  const input = a3.egress?.payload as { store_dir?: string; intake_ref?: unknown; a3_result?: { ingress_mode?: string } } | undefined;
+  return a3.status === 'approved' && (a3.checkInStatus === 'approved_local_not_checked_in' || a3.checkInStatus === 'checked_in') &&
+    Boolean(input?.store_dir && input.intake_ref && input.a3_result?.ingress_mode === 'OPERATOR_SUPPLIED_TEXT');
+}
+
+export function isA4BridgeReady(state: WorkflowState): boolean {
+  const probe = state.a4ServerStatus;
+  return Boolean(probe?.ok && probe.runtimeCompatible && probe.pythonVersion?.startsWith('Python 3.12.') && probe.pythonExecutable &&
+    probe.sourceIntegrity?.length === 3 && probe.sourceIntegrity.every((file) => file.matched));
+}
+
 export function canStartChamber(
   state: WorkflowState,
   chamberId: ChamberId,
@@ -221,10 +235,13 @@ export function canStartChamber(
   if (chamberId === 'A3') {
     return hasManualJobIngress(state) && isA3BridgeReady(state);
   }
+  if (chamberId === 'A4') {
+    return (!options || Boolean(options.adapter)) && isA4BridgeReady(state) && hasApprovedA3ForA4(state);
+  }
   if (options && !options.adapter) {
     return false;
   }
-  if ((chamberId === 'A4' || chamberId === 'A5') && !options?.adapter) {
+  if (chamberId === 'A5') {
     return false;
   }
   if (chamberId === 'B1') {
@@ -235,6 +252,7 @@ export function canStartChamber(
 
 export function canRetryChamber(state: WorkflowState, chamberId: ChamberId): boolean {
   const ch = state.chambers[chamberId];
+  if (chamberId === 'A4' && (!isA4BridgeReady(state) || !hasApprovedA3ForA4(state))) return false;
   if (ch.status === 'hung') return true;
   if (ch.status === 'rejected' && ch.rejectionReason.trim().length > 0) return true;
   if (
@@ -249,6 +267,7 @@ export function canRetryChamber(state: WorkflowState, chamberId: ChamberId): boo
 
 export function canApproveChamber(state: WorkflowState, chamberId: ChamberId): boolean {
   const ch = state.chambers[chamberId];
+  if (chamberId === 'A4' && (ch.egress?.payload as { a4_result?: { status?: string } } | undefined)?.a4_result?.status !== 'READY_FOR_A5') return false;
   if (ch.status !== 'awaiting_approval' && ch.status !== 'checkin_failed') {
     return false;
   }
@@ -370,6 +389,11 @@ export function getChamberStatusText(
       if (!hasManualJobIngress(state)) {
         return 'Awaiting manual job posting';
       }
+      return 'Ready to start';
+    }
+    if (chamberId === 'A4') {
+      if (!hasApprovedA3ForA4(state)) return 'Awaiting approved A3 evidence';
+      if (!isA4BridgeReady(state)) return 'Awaiting verified A4 Python bridge';
       return 'Ready to start';
     }
     if (chamberId === 'B1') {
@@ -1582,9 +1606,9 @@ export function approveChamber(
         : `${chamberId} ${version} (no module)`,
       runnerStatus:
         nextChamberId === 'A4'
-          ? 'Idle — A4 not connected'
+          ? 'Idle — A4 requires verified Python bridge and persisted A3 input'
           : nextChamberId
-          ? `Idle — ${nextChamberId} ready`
+          ? (nextChamberId === 'A5' ? 'Idle — A5 not connected' : `Idle — ${nextChamberId} ready`)
           : 'Flow C released',
       latestApprovedCheckIn: latestCheckIn,
       ...(chamberId === 'A3' ? { a3UpstairsStatus: 'PENDING · local approval only' } : {}),
